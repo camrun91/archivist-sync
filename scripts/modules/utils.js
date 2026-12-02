@@ -524,22 +524,167 @@ export class Utils {
     const s = String(value ?? '');
     if (!s) return '';
     try {
-      // Insert explicit newlines for common block elements before stripping tags
+      // Mark explicit breaks for common block elements before stripping tags.
+      // A marker (not a plain newline) lets table conversion tell an
+      // editor-made break apart from collapsible source whitespace.
+      const br = this._HTML_BREAK;
       let pre = s
         .replace(/\r\n/g, '\n')
-        .replace(/<br\s*\/?>(?!\n)/gi, '\n')
-        .replace(/<\/p\s*>/gi, '\n\n')
-        .replace(/<\/(div|section|article|header|footer|aside)\s*>/gi, '\n\n')
-        .replace(/<li\b[^>]*>/gi, '\n• ')
-        .replace(/<\/(h1|h2|h3|h4|h5|h6)\s*>/gi, '\n\n');
+        .replace(/<br\s*\/?>\n?/gi, br)
+        .replace(/<\/p\s*>/gi, br + br)
+        .replace(/<\/(div|section|article|header|footer|aside)\s*>/gi, br + br)
+        .replace(/<li\b[^>]*>/gi, br + '• ')
+        .replace(/<\/(h1|h2|h3|h4|h5|h6)\s*>/gi, br + br);
       const tmp = document.createElement('div');
       tmp.innerHTML = pre;
-      let text = tmp.textContent || tmp.innerText || '';
+      this._replaceHtmlTablesWithMarkdown(tmp);
+      let text = (tmp.textContent || tmp.innerText || '').replaceAll(br, '\n');
       // Normalize multiple blank lines to at most two to create paragraphs
       text = text.replace(/\n{3,}/g, '\n\n');
       return text.trim();
     } catch (_) {
       return s;
+    }
+  }
+
+  /**
+   * Collapse runs of HTML's collapsible whitespace (space, tab, CR, LF, FF)
+   * to one space and trim them. Non-breaking, em and other Unicode spaces
+   * render with their own width, so they are kept as written.
+   * @param {string} value
+   * @returns {string}
+   */
+  static _foldHtmlWhitespace(value) {
+    return String(value ?? '')
+      .replace(/[ \t\n\r\f]+/g, ' ')
+      .replace(/^ | $/g, '');
+  }
+
+  /**
+   * Build a GFM pipe table from plain-text cells. Cell whitespace is collapsed
+   * and pipes are escaped so the Markdown renderer splits the row back into
+   * the same cells.
+   * @param {string[][]} rows first row is the header
+   * @param {string[]} [alignments] 'left' | 'center' | 'right' | ''
+   * @returns {string}
+   */
+  static _markdownTableFromCells(rows, alignments = []) {
+    const width = Math.max(0, ...rows.map((row) => row.length));
+    if (!width) return '';
+    // Markdown renderers trim every Unicode space at a cell's edges, so a
+    // leading/trailing non-breaking or em space is written as a character
+    // reference to survive the round trip.
+    const ref = (m) =>
+      Array.from(m, (ch) => `&#x${ch.codePointAt(0).toString(16)};`).join('');
+    const cell = (value) =>
+      this._foldHtmlWhitespace(value)
+        .replace(/^\s+/, ref)
+        // A backslash run before the trailing reference would escape its `&`,
+        // so it is doubled to stay literal.
+        .replace(/(\\*)(\s+)$/, (_m, bs, sp) => bs + bs + ref(sp))
+        // Escape only what the row syntax needs: a pipe, plus any backslash
+        // run right before it. Other backslashes stay as written, like the
+        // rest of this plain-text conversion, so `C:\Temp` in backticks is
+        // not doubled.
+        .replace(/(\\*)\|/g, (_m, bs) => bs + bs + '\\|');
+    const line = (row) =>
+      '| ' +
+      Array.from({ length: width }, (_v, i) => cell(row[i])).join(' | ') +
+      ' |';
+    const marker = (i) => {
+      const align = alignments[i];
+      if (align === 'center') return ':---:';
+      if (align === 'right') return '---:';
+      if (align === 'left') return ':---';
+      return '---';
+    };
+    const separator =
+      '| ' +
+      Array.from({ length: width }, (_v, i) => marker(i)).join(' | ') +
+      ' |';
+    return [line(rows[0]), separator, ...rows.slice(1).map(line)].join('\n');
+  }
+
+  /**
+   * Replace each <table> under `root` with a Markdown pipe table text node so
+   * textContent-based HTML-to-Markdown conversion keeps rows and cells.
+   * @param {Element} root
+   */
+  static _HTML_BREAK = '\uE002';
+
+  static _replaceHtmlTablesWithMarkdown(root) {
+    const tables = Array.from(root?.querySelectorAll?.('table') ?? []);
+    // A nested table cannot live in a pipe-table cell, and converting the
+    // inner one first would leak its Markdown syntax into the outer cell.
+    // Leave any table that holds or sits inside another as plain text.
+    const nested = new Set();
+    for (const table of tables) {
+      const inner = Array.from(table.querySelectorAll('table'));
+      if (!inner.length) continue;
+      nested.add(table);
+      inner.forEach((t) => nested.add(t));
+    }
+    for (const table of tables) {
+      if (nested.has(table)) continue;
+      // A pipe-table cell cannot hold line breaks, so a table with
+      // preformatted content is left to plain text extraction rather than
+      // folding its significant whitespace.
+      if (table.querySelectorAll('pre').length) continue;
+      const rows = Array.from(table.querySelectorAll('tr')).filter(
+        (tr) => tr.closest('table') === table
+      );
+      const cellRows = rows.map((tr) =>
+        Array.from(tr.children).filter((c) => /^(TD|TH)$/i.test(c.tagName))
+      );
+      const nonEmpty = cellRows.filter((cells) => cells.length);
+      // Merged cells have no pipe-table form; enumerating them per row would
+      // shift later cells into the wrong column, so keep the table as text.
+      const spans = (c) =>
+        ['rowspan', 'colspan'].some(
+          (name) => Number(c.getAttribute(name) || 1) > 1
+        );
+      if (nonEmpty.some((cells) => cells.some(spans))) continue;
+      const doc = root.ownerDocument;
+      // Keep the caption as a paragraph above the table so its text is not
+      // lost when the table element is replaced.
+      const caption = Array.from(table.children)
+        .filter((c) => /^CAPTION$/i.test(c.tagName))
+        .map((c) =>
+          this._foldHtmlWhitespace(
+            String(c.textContent || '').replaceAll(this._HTML_BREAK, ' ')
+          )
+        )
+        .filter(Boolean)
+        .join(' ');
+      const lead = caption ? '\n\n' + caption : '';
+      if (!nonEmpty.length) {
+        // No cells to tabulate: keep whatever text the table held, caption
+        // included.
+        table.replaceWith(
+          doc.createTextNode('\n\n' + (table.textContent || '') + '\n\n')
+        );
+        continue;
+      }
+      const alignments = nonEmpty[0].map((c) => {
+        const align = (c.getAttribute('align') || c.style?.textAlign || '')
+          .trim()
+          .toLowerCase();
+        return ['left', 'center', 'right'].includes(align) ? align : '';
+      });
+      // Breaks at a cell's edges (e.g. the <p> Foundry's editor wraps cell
+      // text in) are dropped; a break inside a cell cannot be written in a
+      // pipe row, so such a table is left to plain text extraction.
+      const br = this._HTML_BREAK;
+      const edge = new RegExp(
+        `^[ \\t\\n\\r\\f${br}]+|[ \\t\\n\\r\\f${br}]+$`,
+        'g'
+      );
+      const texts = nonEmpty.map((cells) =>
+        cells.map((c) => String(c.textContent || '').replace(edge, ''))
+      );
+      if (texts.some((row) => row.some((t) => t.includes(br)))) continue;
+      const markdown = this._markdownTableFromCells(texts, alignments);
+      table.replaceWith(doc.createTextNode(lead + '\n\n' + markdown + '\n\n'));
     }
   }
 
@@ -863,11 +1008,42 @@ export class Utils {
     return restored;
   }
 
+  /** Split a pipe table row while preserving literal pipes inside cells. */
+  static _splitMarkdownTableRow(line = '') {
+    // A pipe is a separator only when preceded by an even run of backslashes,
+    // so `C:\\|` ends a cell while `A\|B` keeps a literal pipe.
+    const text = String(line ?? '').trim();
+    const cells = [];
+    let start = 0;
+    let slashes = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === '\\') {
+        slashes += 1;
+        continue;
+      }
+      if (ch === '|' && slashes % 2 === 0) {
+        cells.push(text.slice(start, i));
+        start = i + 1;
+      }
+      slashes = 0;
+    }
+    cells.push(text.slice(start));
+    // Like markdown-it, any `|` (escaped ones included) makes the line a row
+    // candidate; `Name\|Alias` is a single cell. Pipe-less text is not a row.
+    if (cells.length === 1 && !text.includes('|')) return [];
+    if (cells[0] === '') cells.shift();
+    if (cells.at(-1) === '') cells.pop();
+    // A separator-only row (` | ` with outer pipes omitted) is one empty
+    // cell, not a row without separators.
+    if (!cells.length) return [''];
+    return cells.map((cell) => cell.trim().replace(/\\\|/g, '|'));
+  }
+
   /**
    * Block-level markdown renderer used when no markdown-it global is present.
-   * Covers the subset Archivist emits: ATX headings, bullet/ordered lists,
-   * blockquotes, fenced code, horizontal rules and paragraphs. A
-   * paragraph-only fallback rendered these as literal '# ' and '- ' text.
+   * Supports the headings, lists, quotes, code, rules, tables and paragraphs
+   * emitted by Archivist.
    * @param {string} markdown
    * @returns {string}
    */
@@ -888,12 +1064,94 @@ export class Utils {
       !!fenceOpen(l) ||
       /^\s*(?:[-*+]|\d+[.)])\s+/.test(l) ||
       /^\s*(?:[-*_]\s*){3,}$/.test(l);
+    // Leading columns (a tab advances to the next multiple of 4). Like
+    // markdown-it, a line indented 4+ columns is code, never table syntax.
+    const indentOf = (l) => {
+      let col = 0;
+      for (const ch of String(l ?? '')) {
+        if (ch === ' ') col += 1;
+        else if (ch === '\t') col += 4 - (col % 4);
+        else break;
+      }
+      return col;
+    };
+    const tableAlignment = (index) => {
+      if (indentOf(lines[index]) >= 4 || indentOf(lines[index + 1]) >= 4) {
+        return null;
+      }
+      let markers = this._splitMarkdownTableRow(lines[index + 1]);
+      // Outer pipes are optional, so a one-column delimiter may be bare `---`.
+      if (
+        !markers.length &&
+        this._splitMarkdownTableRow(lines[index]).length === 1
+      ) {
+        const bare = String(lines[index + 1] ?? '').trim();
+        if (/^:?-+:?$/.test(bare)) markers = [bare];
+      }
+      if (
+        !markers.length ||
+        !markers.every((marker) => /^:?-+:?$/.test(marker))
+      ) {
+        return null;
+      }
+      if (this._splitMarkdownTableRow(lines[index]).length !== markers.length) {
+        return null;
+      }
+      return markers.map((marker) => {
+        if (marker.endsWith(':')) {
+          return marker.startsWith(':') ? 'center' : 'right';
+        }
+        return marker.startsWith(':') ? 'left' : '';
+      });
+    };
 
     while (i < lines.length) {
       const line = lines[i];
 
       if (isBlank(line)) {
         i += 1;
+        continue;
+      }
+
+      // Tables first, like markdown-it: a confirmed header + delimiter wins
+      // over heading/list/rule syntax, so `# | Item` or a bare `---` delimiter
+      // still form a table.
+      const alignment = tableAlignment(i);
+      if (alignment) {
+        const renderRow = (cells, tag) => {
+          const html = alignment.map((align, column) => {
+            const style = align ? ` style="text-align:${align}"` : '';
+            const content = this._renderMarkdownInline(cells[column] ?? '');
+            return `<${tag}${style}>${content}</${tag}>`;
+          });
+          return `<tr>${html.join('')}</tr>`;
+        };
+        const header = renderRow(this._splitMarkdownTableRow(line), 'th');
+        const rows = [];
+        // Same guard as markdown-it: stop the table once padding short rows
+        // would add more than 0x10000 empty cells, so a small journal cannot
+        // expand into a huge DOM.
+        let autocompleted = 0;
+        i += 2;
+        while (
+          i < lines.length &&
+          !isBlank(lines[i]) &&
+          !isBlockStart(lines[i]) &&
+          indentOf(lines[i]) < 4
+        ) {
+          // GFM allows a body row without pipes: it is a single cell and the
+          // remaining columns are padded.
+          const split = this._splitMarkdownTableRow(lines[i]);
+          const cells = split.length
+            ? split
+            : [lines[i].trim().replace(/\\\|/g, '|')];
+          autocompleted += alignment.length - cells.length;
+          if (autocompleted > 0x10000) break;
+          rows.push(renderRow(cells, 'td'));
+          i += 1;
+        }
+        const body = rows.length ? `<tbody>${rows.join('')}</tbody>` : '';
+        out.push(`<table><thead>${header}</thead>${body}</table>`);
         continue;
       }
 
@@ -973,7 +1231,12 @@ export class Utils {
       // syntax cannot freeze import/sync the way unmatched ```c++ did.
       const body = [];
       const paraStart = i;
-      while (i < lines.length && !isBlank(lines[i]) && !isBlockStart(lines[i])) {
+      while (
+        i < lines.length &&
+        !isBlank(lines[i]) &&
+        !isBlockStart(lines[i]) &&
+        !tableAlignment(i)
+      ) {
         body.push(lines[i]);
         i += 1;
       }

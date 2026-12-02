@@ -8,8 +8,81 @@ globalThis.foundry = {
       HandlebarsApplicationMixin: (Base) => Base,
     },
   },
+  utils: {
+    escapeHTML: (text) =>
+      text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;'),
+  },
 };
+globalThis.window = {};
 const { SyncDialog } = await import('../scripts/dialogs/sync-dialog.js');
+const { Utils } = await import('../scripts/modules/utils.js');
+
+test('journal sync writes an Archivist table to an existing Foundry page as HTML', async (t) => {
+  let page;
+  const journal = {
+    getFlag: () => ({}),
+    pages: {
+      contents: [
+        {
+          type: 'text',
+          update: async (data) => {
+            page = data;
+          },
+        },
+      ],
+    },
+  };
+  globalThis.game = { journal: new Map([['journal', journal]]) };
+  t.after(() => delete globalThis.game);
+  const markdown = [
+    '# Inventory',
+    '',
+    '| Item | Qty |',
+    '| --- | ---: |',
+    '| **Lantern** | 2 |',
+  ].join('\n');
+  await SyncDialog.prototype._applyDiff({
+    journalId: 'journal',
+    changes: { description: { to: markdown } },
+  });
+  assert.deepEqual(page, {
+    text: {
+      content:
+        '<h1>Inventory</h1><table><thead><tr><th>Item</th><th style="text-align:right">Qty</th></tr></thead>' +
+        '<tbody><tr><td><strong>Lantern</strong></td><td style="text-align:right">2</td></tr></tbody></table>',
+      format: 1,
+    },
+  });
+});
+
+test('journal table rendering keeps escaped pipes, empty cells and adjacent blocks', () => {
+  const markdown = [
+    'Intro',
+    '| Name | Notes |',
+    '| --- | --- |',
+    '| A\\|B | `x\\|y` |',
+    '| & <note> |',
+    '## Next',
+    'A | B',
+    '--- | bad',
+    '',
+    '```',
+    '| A | B |',
+    '| --- | --- |',
+    '```',
+  ].join('\n');
+  assert.equal(
+    Utils.markdownToStoredHtml(markdown),
+    '<p>Intro</p><table><thead><tr><th>Name</th><th>Notes</th></tr></thead>' +
+      '<tbody><tr><td>A|B</td><td><code>x|y</code></td></tr>' +
+      '<tr><td>&amp; &lt;note&gt;</td><td></td></tr></tbody></table>' +
+      '<h2>Next</h2><p>A | B<br>--- | bad</p>' +
+      '<pre><code>| A | B |\n| --- | --- |</code></pre>'
+  );
+});
 
 test('journal sync ignores equivalent apostrophe encodings but detects edits and formatting', () => {
   const normalize = (html) =>
@@ -92,5 +165,297 @@ test('journal sync keeps leading stylesheet elements', () => {
   assert.notEqual(
     normalize('<style>p{color:red}</style><p>x</p>'),
     normalize('<p>x</p>')
+  );
+});
+
+test('table rows split on pipes after an even run of backslashes', () => {
+  assert.deepEqual(Utils._splitMarkdownTableRow('| C:\\\\| 5 |'), [
+    'C:\\\\',
+    '5',
+  ]);
+  assert.deepEqual(Utils._splitMarkdownTableRow('| A\\|B | 2 |'), ['A|B', '2']);
+  assert.deepEqual(Utils._splitMarkdownTableRow('| a\\\\\\|b | 3 |'), [
+    'a\\\\|b',
+    '3',
+  ]);
+  assert.equal(
+    Utils.markdownToStoredHtml(
+      ['| Path | Qty |', '| --- | --- |', '| C:\\\\| 5 |'].join('\n')
+    ),
+    '<table><thead><tr><th>Path</th><th>Qty</th></tr></thead>' +
+      '<tbody><tr><td>C:\\</td><td>5</td></tr></tbody></table>'
+  );
+});
+
+test('HTML table cells convert back to a Markdown table that renders the same cells', () => {
+  const markdown = Utils._markdownTableFromCells(
+    [
+      ['Item', 'Qty'],
+      ['Lantern', '2'],
+      ['C:\\', 'a|b'],
+      ['multi\n  line', ''],
+    ],
+    ['', 'right']
+  );
+  assert.equal(
+    markdown,
+    [
+      '| Item | Qty |',
+      '| --- | ---: |',
+      '| Lantern | 2 |',
+      '| C:\\ | a\\|b |',
+      '| multi line |  |',
+    ].join('\n')
+  );
+  assert.equal(
+    Utils.markdownToStoredHtml(markdown),
+    '<table><thead><tr><th>Item</th><th style="text-align:right">Qty</th></tr></thead><tbody>' +
+      '<tr><td>Lantern</td><td style="text-align:right">2</td></tr>' +
+      '<tr><td>C:\\</td><td style="text-align:right">a|b</td></tr>' +
+      '<tr><td>multi line</td><td style="text-align:right"></td></tr></tbody></table>'
+  );
+});
+
+test('a pipe-less body row stays in the table as a single padded cell', () => {
+  const markdown = ['A | B', '--- | ---', 'only A', 'x | y', '', 'After'].join(
+    '\n'
+  );
+  assert.equal(
+    Utils.markdownToStoredHtml(markdown),
+    '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody>' +
+      '<tr><td>only A</td><td></td></tr><tr><td>x</td><td>y</td></tr>' +
+      '</tbody></table><p>After</p>'
+  );
+});
+
+test('HTML table conversion keeps the caption as a paragraph above the table', () => {
+  const doc = { createTextNode: (text) => ({ text }) };
+  const el = (tagName, children = [], attrs = {}) => {
+    const node = {
+      tagName,
+      children,
+      parent: null,
+      style: {},
+      getAttribute: (name) => attrs[name] ?? null,
+      get textContent() {
+        return attrs.text ?? children.map((c) => c.textContent).join('');
+      },
+      closest(tag) {
+        let n = this;
+        while (n && n.tagName.toLowerCase() !== tag) n = n.parent;
+        return n;
+      },
+      querySelectorAll(tag) {
+        const found = [];
+        const walk = (n) =>
+          n.children.forEach((c) => {
+            if (c.tagName.toLowerCase() === tag) found.push(c);
+            walk(c);
+          });
+        walk(this);
+        return found;
+      },
+      replaceWith(replacement) {
+        this.parent.children[this.parent.children.indexOf(this)] = replacement;
+      },
+    };
+    children.forEach((c) => (c.parent = node));
+    return node;
+  };
+  const text = (t) => el('#text', [], { text: t });
+  const table = el('TABLE', [
+    el('CAPTION', [text('  Party   loot ')]),
+    el('TR', [
+      el('TH', [text('Item')]),
+      el('TH', [text('Qty')], { align: 'right' }),
+    ]),
+    el('TR', [el('TD', [text('Lantern')]), el('TD', [text('2')])]),
+  ]);
+  const root = el('DIV', [table]);
+  root.ownerDocument = doc;
+  Utils._replaceHtmlTablesWithMarkdown(root);
+  const preTable = el('TABLE', [
+    el('TR', [el('TD', [el('PRE', [text('if ready:\n    go()')])])]),
+  ]);
+  const preRoot = el('DIV', [preTable]);
+  preRoot.ownerDocument = doc;
+  Utils._replaceHtmlTablesWithMarkdown(preRoot);
+  assert.equal(preRoot.children[0], preTable);
+
+  const br = Utils._HTML_BREAK;
+  // Edge breaks (Foundry wraps cell text in <p>) still convert to a table.
+  const pTable = el('TABLE', [
+    el('TR', [el('TH', [text(`\n  Item${br}${br}`)])]),
+    el('TR', [el('TD', [text(`Lantern${br}${br}\n`)])]),
+  ]);
+  const pRoot = el('DIV', [pTable]);
+  pRoot.ownerDocument = doc;
+  Utils._replaceHtmlTablesWithMarkdown(pRoot);
+  assert.equal(
+    pRoot.children[0].text,
+    '\n\n| Item |\n| --- |\n| Lantern |\n\n'
+  );
+  // An interior break (<br> or a second paragraph) keeps the table as text.
+  const brTable = el('TABLE', [
+    el('TR', [el('TH', [text('Item')])]),
+    el('TR', [el('TD', [text(`first${br}second`)])]),
+  ]);
+  const brRoot = el('DIV', [brTable]);
+  brRoot.ownerDocument = doc;
+  Utils._replaceHtmlTablesWithMarkdown(brRoot);
+  assert.equal(brRoot.children[0], brTable);
+
+  // Merged cells (rowspan/colspan) keep the table as text so later cells
+  // are not shifted into the wrong column.
+  const spanTable = el('TABLE', [
+    el('TR', [el('TH', [text('Item')]), el('TH', [text('Qty')])]),
+    el('TR', [
+      el('TD', [text('Lantern')], { rowspan: '2' }),
+      el('TD', [text('2')]),
+    ]),
+    el('TR', [el('TD', [text('3')])]),
+  ]);
+  const spanRoot = el('DIV', [spanTable]);
+  spanRoot.ownerDocument = doc;
+  Utils._replaceHtmlTablesWithMarkdown(spanRoot);
+  assert.equal(spanRoot.children[0], spanTable);
+
+  // Nested tables stay as text: no generated pipes leak into the outer cell.
+  const innerTable = el('TABLE', [
+    el('TR', [el('TH', [text('Name')]), el('TH', [text('Qty')])]),
+    el('TR', [el('TD', [text('Lantern')]), el('TD', [text('2')])]),
+  ]);
+  const outerTable = el('TABLE', [
+    el('TR', [el('TH', [text('Loot')])]),
+    el('TR', [el('TD', [innerTable])]),
+  ]);
+  const nestRoot = el('DIV', [outerTable]);
+  nestRoot.ownerDocument = doc;
+  Utils._replaceHtmlTablesWithMarkdown(nestRoot);
+  assert.equal(nestRoot.children[0], outerTable);
+  assert.equal(outerTable.children[1].children[0].children[0], innerTable);
+  assert.equal(
+    root.children[0].text,
+    '\n\nParty loot\n\n| Item | Qty |\n| --- | ---: |\n| Lantern | 2 |\n\n'
+  );
+});
+
+test('table cell conversion keeps non-breaking and em spaces', () => {
+  const markdown = Utils._markdownTableFromCells([
+    ['Name'],
+    ['A\u00a0B'],
+    ['\u2003x \n\t y '],
+    ['\u00a0A\u00a0'],
+  ]);
+  assert.equal(
+    markdown,
+    '| Name |\n| --- |\n| A\u00a0B |\n| &#x2003;x y |\n| &#xa0;A&#xa0; |'
+  );
+  // Full round trip: edge spaces survive the renderer's cell trimming.
+  assert.equal(
+    Utils.markdownToStoredHtml(markdown),
+    '<table><thead><tr><th>Name</th></tr></thead><tbody>' +
+      '<tr><td>A\u00a0B</td></tr><tr><td>&#x2003;x y</td></tr>' +
+      '<tr><td>&#xa0;A&#xa0;</td></tr></tbody></table>'
+  );
+});
+
+test('a separator-only row renders as empty cells, not a literal pipe', () => {
+  assert.deepEqual(Utils._splitMarkdownTableRow(' | '), ['']);
+  assert.equal(
+    Utils.markdownToStoredHtml(
+      ['A | B', '--- | ---', ' | ', 'x | y'].join('\n')
+    ),
+    '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody>' +
+      '<tr><td></td><td></td></tr><tr><td>x</td><td>y</td></tr></tbody></table>'
+  );
+});
+
+test('fallback renderer matches markdown-it on bare one-column delimiters and block-like headers', () => {
+  assert.equal(
+    Utils.markdownToStoredHtml(['| Name |', '---', 'Lantern'].join('\n')),
+    '<table><thead><tr><th>Name</th></tr></thead>' +
+      '<tbody><tr><td>Lantern</td></tr></tbody></table>'
+  );
+  assert.equal(
+    Utils.markdownToStoredHtml(
+      ['# | Item | Qty', '--- | --- | ---', '1 | a | 2'].join('\n')
+    ),
+    '<table><thead><tr><th>#</th><th>Item</th><th>Qty</th></tr></thead>' +
+      '<tbody><tr><td>1</td><td>a</td><td>2</td></tr></tbody></table>'
+  );
+  assert.equal(
+    Utils.markdownToStoredHtml(['Title', '---'].join('\n')).includes('<table>'),
+    false
+  );
+});
+
+test('table cells keep backslashes in literal backticks and before pipes', () => {
+  const markdown = Utils._markdownTableFromCells([
+    ['Path'],
+    ['`C:\\Temp`'],
+    ['x\\|y'],
+  ]);
+  assert.equal(markdown, '| Path |\n| --- |\n| `C:\\Temp` |\n| x\\\\\\|y |');
+  assert.equal(
+    Utils.markdownToStoredHtml(markdown),
+    '<table><thead><tr><th>Path</th></tr></thead><tbody>' +
+      '<tr><td><code>C:\\Temp</code></td></tr><tr><td>x\\|y</td></tr></tbody></table>'
+  );
+});
+
+test('a header made of one cell with an escaped pipe still forms a table', () => {
+  const table =
+    '<table><thead><tr><th>Name|Alias</th></tr></thead>' +
+    '<tbody><tr><td>Lantern</td></tr></tbody></table>';
+  assert.equal(
+    Utils.markdownToStoredHtml('Name\\|Alias\n| --- |\nLantern'),
+    table
+  );
+  assert.equal(Utils.markdownToStoredHtml('Name\\|Alias\n---\nLantern'), table);
+  assert.equal(
+    Utils.markdownToStoredHtml('Just A\\|B prose'),
+    '<p>Just A|B prose</p>'
+  );
+});
+
+test('indented code is never promoted to a table, as in markdown-it', () => {
+  for (const pad of ['    ', '\t']) {
+    const html = Utils.markdownToStoredHtml(
+      [`${pad}| A | B |`, `${pad}| --- | --- |`, `${pad}| 1 | 2 |`].join('\n')
+    );
+    assert.equal(html.includes('<table>'), false);
+  }
+  assert.equal(
+    Utils.markdownToStoredHtml(
+      ['   | A |', '   | --- |', '   | 1 |'].join('\n')
+    ),
+    '<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'
+  );
+  const ended = Utils.markdownToStoredHtml(
+    ['| A |', '| --- |', '    | 1 |'].join('\n')
+  );
+  assert.ok(
+    ended.startsWith('<table><thead><tr><th>A</th></tr></thead></table>')
+  );
+});
+
+test('fallback table padding is capped like markdown-it', () => {
+  const header = '|' + ' h |'.repeat(500);
+  const delimiter = '|' + ' --- |'.repeat(500);
+  const body = Array.from({ length: 200 }, () => 'x').join('\n');
+  const html = Utils.markdownToStoredHtml([header, delimiter, body].join('\n'));
+  // 499 padded cells per row: the table stops after 131 rows (> 0x10000).
+  assert.equal(html.match(/<tr>/g).length, 1 + 131);
+  assert.ok(html.endsWith('</p>'));
+});
+
+test('a backslash before a trailing non-breaking space stays literal', () => {
+  const markdown = Utils._markdownTableFromCells([['Name'], ['a\\ ']]);
+  assert.equal(markdown, '| Name |\n| --- |\n| a\\\\&#xa0; |');
+  assert.equal(
+    Utils.markdownToStoredHtml(markdown),
+    '<table><thead><tr><th>Name</th></tr></thead>' +
+      '<tbody><tr><td>a\\&#xa0;</td></tr></tbody></table>'
   );
 });
