@@ -980,12 +980,12 @@ function installRealtimeSyncListeners() {
     const desc = String(
       item?.system?.description?.value || item?.system?.description || ''
     );
-    return {
+    return Utils.markMarkdownPayload({
       name,
-      description: Utils.toMarkdownIfHtml?.(desc) || desc,
+      description: Utils.toMarkdownIfHtml(desc),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   };
 
   const toCharacterPayload = (actor) =>
@@ -997,12 +997,12 @@ function installRealtimeSyncListeners() {
     const cleaned = Utils.stripLeadingImage?.(html) ?? html;
     const rawImg = String(page?.parent?.img || '').trim();
     const image = rawImg.startsWith('https://') ? rawImg : undefined;
-    return {
+    return Utils.markMarkdownPayload({
       name,
-      description: Utils.toMarkdownIfHtml?.(cleaned) || cleaned,
+      description: Utils.toMarkdownForPage(page, cleaned),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   };
   const toLocationPayload = (page) => {
     const name = page?.name || 'Location';
@@ -1011,12 +1011,12 @@ function installRealtimeSyncListeners() {
     const cleaned = Utils.stripLeadingImage?.(html) ?? html;
     const rawImg = String(page?.parent?.img || '').trim();
     const image = rawImg.startsWith('https://') ? rawImg : undefined;
-    return {
+    return Utils.markMarkdownPayload({
       name,
-      description: Utils.toMarkdownIfHtml?.(cleaned) || cleaned,
+      description: Utils.toMarkdownForPage(page, cleaned),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   };
 
   // Helpers to scope realtime side-effects to Archivist-managed documents
@@ -1066,7 +1066,10 @@ function installRealtimeSyncListeners() {
       const pages = entry.pages?.contents || [];
       const textPage = pages.find((p) => p.type === 'text') || pages[0];
       const html = textPage?.text?.content || '';
-      const description = Utils.toMarkdownIfHtml?.(html) || html || '';
+      // Converted here, so each payload below is marked as Markdown and the
+      // API layer does not parse it as HTML again.
+      const description = Utils.toMarkdownIfHtml(html);
+      const md = (payload) => Utils.markMarkdownPayload(payload);
 
       let res = { success: false, data: null };
       if (
@@ -1081,42 +1084,54 @@ function installRealtimeSyncListeners() {
           type: sheetType === 'creature' ? 'Creature' : sheetType === 'npc' ? 'NPC' : 'PC',
           campaign_id: worldId,
         };
-        res = await archivistApi.createCharacter(apiKey, payload);
+        res = await archivistApi.createCharacter(apiKey, md(payload));
       } else if (sheetType === 'item') {
-        res = await archivistApi.createItem(apiKey, {
-          name: entry.name || 'Item',
-          description,
-          campaign_id: worldId,
-        });
+        res = await archivistApi.createItem(
+          apiKey,
+          md({
+            name: entry.name || 'Item',
+            description,
+            campaign_id: worldId,
+          })
+        );
       } else if (sheetType === 'location') {
         const rawImg = String(entry?.img || '').trim();
         const image = rawImg.startsWith('https://') ? rawImg : undefined;
-        res = await archivistApi.createLocation(apiKey, {
-          name: entry.name || 'Location',
-          description,
-          ...(image ? { image } : {}),
-          campaign_id: worldId,
-        });
+        res = await archivistApi.createLocation(
+          apiKey,
+          md({
+            name: entry.name || 'Location',
+            description,
+            ...(image ? { image } : {}),
+            campaign_id: worldId,
+          })
+        );
       } else if (sheetType === 'faction') {
         const rawImg = String(entry?.img || '').trim();
         const image = rawImg.startsWith('https://') ? rawImg : undefined;
-        res = await archivistApi.createFaction(apiKey, {
-          name: entry.name || 'Faction',
-          description,
-          ...(image ? { image } : {}),
-          campaign_id: worldId,
-        });
+        res = await archivistApi.createFaction(
+          apiKey,
+          md({
+            name: entry.name || 'Faction',
+            description,
+            ...(image ? { image } : {}),
+            campaign_id: worldId,
+          })
+        );
       } else if (sheetType === 'quest') {
         res = await archivistApi.createQuest(apiKey, {
           worldId,
           questName: entry.name || 'Quest',
         });
       } else if (sheetType === 'journal') {
-        res = await archivistApi.createJournal(apiKey, {
-          world_id: worldId,
-          title: entry.name || 'Journal',
-          content: description,
-        });
+        res = await archivistApi.createJournal(
+          apiKey,
+          md({
+            world_id: worldId,
+            title: entry.name || 'Journal',
+            content: description,
+          })
+        );
       }
 
       if (res.success && res.data?.id) {
@@ -1225,10 +1240,14 @@ function installRealtimeSyncListeners() {
       if (meta?.id && metaType === 'recap') {
         const title = page.name;
         const html = Utils.extractPageHtml(page);
-        await archivistApi.updateSession(apiKey, meta.id, {
-          title,
-          summary: Utils.toMarkdownIfHtml?.(html) || html,
-        });
+        await archivistApi.updateSession(
+          apiKey,
+          meta.id,
+          Utils.markMarkdownPayload({
+            title,
+            summary: Utils.toMarkdownForPage(page, html),
+          })
+        );
         return;
       }
 
@@ -1238,7 +1257,10 @@ function installRealtimeSyncListeners() {
       if (!sheetType || !flags.archivistId) return;
 
       const html = Utils.extractPageHtml(page);
-      const payload = { description: Utils.toMarkdownIfHtml?.(html) || html };
+      // Already Markdown: the API layer sends it without parsing it again.
+      const payload = Utils.markMarkdownPayload({
+        description: Utils.toMarkdownForPage(page, html),
+      });
 
       if (
         sheetType === 'pc' ||
@@ -1266,10 +1288,14 @@ function installRealtimeSyncListeners() {
           payload
         );
       } else if (sheetType === 'recap') {
-        await archivistApi.updateSession(apiKey, flags.archivistId, {
-          title: parent?.name || page.name,
-          summary: payload.description,
-        });
+        await archivistApi.updateSession(
+          apiKey,
+          flags.archivistId,
+          Utils.markMarkdownPayload({
+            title: parent?.name || page.name,
+            summary: payload.description,
+          })
+        );
         return;
       } else if (sheetType === 'quest') {
         // Quest page content is not a synced API field (quests use structured
@@ -1278,11 +1304,14 @@ function installRealtimeSyncListeners() {
         // page-content edit has nothing to push — skip the redundant PATCH.
         return;
       } else if (sheetType === 'journal') {
-        res = await archivistApi.updateJournal(apiKey, {
-          id: flags.archivistId,
-          title: parent?.name || page.name,
-          content: Utils.toMarkdownIfHtml?.(html) || html,
-        });
+        res = await archivistApi.updateJournal(
+          apiKey,
+          Utils.markMarkdownPayload({
+            id: flags.archivistId,
+            title: parent?.name || page.name,
+            content: payload.description,
+          })
+        );
         return;
       }
 
