@@ -100,6 +100,14 @@ The GM client automatically mirrors CRUD events and link changes to Archivist:
   - Images are submitted only if the source is an https URL
   - Recaps are read-only for create/delete operations
 
+## Import a map into a Scene
+
+As a GM in a connected Foundry v14 world, choose **Create Scene from Archivist Map** in the Scenes directory. To replace a background, right-click an existing Scene and choose **Update Background from Archivist Map**, then select the Scene Level.
+
+Choose the map, export view, and layers. The default export includes the base image and Archivist fog. A new Scene uses the exported image dimensions. When replacing a background, Foundry fits the PNG to the existing Scene dimensions. If you bake the Archivist grid into the image, use the Scene configuration to control Foundry's own grid overlay.
+
+The module copies the PNG to `worlds/<world-id>/archivist-maps` on the Foundry host. GM exports, individual player exports, and exports with fog disabled can expose hidden map content to anyone who can access the image URL. Previous imports stay in Foundry storage because other Scenes may still reference them.
+
 ## Journal Sheets
 
 The module provides custom journal sheets to organize and link your campaign data:
