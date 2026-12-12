@@ -23,6 +23,11 @@ const map = {
   name: 'Cave',
   campaign_id: 'campaign_1',
   location_id: 'loc_1',
+  encounter_grid: {
+    type: 'square',
+    cell_size_km: 0.001524,
+    origin: { x: 0, y: 0 },
+  },
 };
 const folder = 'worlds/test-world/archivist-maps';
 
@@ -50,7 +55,7 @@ test('map image download uses the authenticated PNG route and sends explicit exp
   assert.equal(await blob.text(), 'png');
 });
 
-function mockFoundry(t) {
+function mockFoundry(t, archivistMap = map) {
   const calls = { created: [], uploads: [], updates: [], errors: [] };
   const hooks = new Map();
   const level = {
@@ -125,7 +130,7 @@ function mockFoundry(t) {
   t.mock.method(settingsManager, 'isWorldSelected', () => true);
   t.mock.method(settingsManager, 'getApiKey', () => 'test-key');
   t.mock.method(settingsManager, 'getSelectedWorldId', () => map.campaign_id);
-  t.mock.method(archivistApi, 'listMaps', async () => [map]);
+  t.mock.method(archivistApi, 'listMaps', async () => [archivistMap]);
   t.mock.method(archivistApi, 'listMapPerspectives', async () => []);
   const download = t.mock.method(
     archivistApi,
@@ -212,6 +217,67 @@ test('replacing a map updates only the chosen Level after saving its local file'
   ]);
 });
 
+test('a hung Foundry upload times out, leaves the Level alone, and allows a retry', async (t) => {
+  const { calls, level, update } = mockFoundry(t);
+  const picker = foundry.applications.apps.FilePicker;
+  let expireUpload;
+  let timerCleared = false;
+  const timer = Symbol('map upload timer');
+  const setTimer = globalThis.setTimeout;
+  const clearTimer = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay !== 30_000) return setTimer(callback, delay, ...args);
+    expireUpload = callback;
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (id) => {
+    if (id !== timer) return clearTimer(id);
+    timerCleared = true;
+  });
+
+  let announceUpload;
+  const started = new Promise((resolve) => {
+    announceUpload = resolve;
+  });
+  let completeUpload;
+  let latePath;
+  const upload = t.mock.method(
+    picker,
+    'upload',
+    (_source, directory, file) =>
+      new Promise((resolve) => {
+        completeUpload = () => {
+          latePath = `${directory}/${file.name}`;
+          resolve({ path: latePath });
+        };
+        announceUpload();
+      })
+  );
+  t.mock.method(picker, 'browse', async () => ({
+    dirs: [folder],
+    files: latePath ? [latePath] : [],
+  }));
+
+  const attempt = update();
+  await started;
+  expireUpload();
+  await attempt;
+  assert.match(calls.errors[0], /UploadTimeout/);
+  assert.equal(timerCleared, true);
+  assert.equal(level.background.src, 'earlier.png');
+  assert.equal(calls.updates.length, 0);
+
+  // The original FilePicker request can still finish after the timeout.
+  completeUpload();
+  await Promise.resolve();
+  assert.equal(calls.updates.length, 0);
+
+  await update();
+  assert.equal(upload.mock.callCount(), 1);
+  assert.equal(calls.updates.length, 1);
+  assert.equal(level.background.src, latePath);
+});
+
 test('new Scene is inactive and sized from the PNG rendition', async (t) => {
   const { calls, create } = mockFoundry(t);
   await create();
@@ -221,7 +287,25 @@ test('new Scene is inactive and sized from the PNG rendition', async (t) => {
   assert.equal(calls.created[0].height, 800);
   assert.equal(calls.created[0].active, false);
   assert.equal(calls.created[0].navigation, false);
+  assert.deepEqual(calls.created[0].grid, { alpha: 0 });
   assert.equal(calls.created[0].levels[0].background.src, calls.uploads[0]);
+});
+
+test('a new Scene uses the native grid defaults if the PNG has no requested grid', async (t) => {
+  const { calls, choice, create } = mockFoundry(t);
+  choice.options.grid = false;
+  await create();
+  assert.equal(calls.created[0].grid, undefined);
+});
+
+test('a new Scene keeps its native grid when the selected map has no calibrated grid', async (t) => {
+  const { calls, create, download } = mockFoundry(t, {
+    ...map,
+    encounter_grid: null,
+  });
+  await create();
+  assert.equal(download.mock.calls[0].arguments[2].grid, true);
+  assert.equal(calls.created[0].grid, undefined);
 });
 
 test('declining a GM export prevents the download and upload', async (t) => {

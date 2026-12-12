@@ -5,6 +5,7 @@ import { archivistApi } from '../services/archivist-api.js';
 const TEXT = 'ARCHIVIST_SYNC.MapSync';
 const FLAG = 'mapImage';
 const SOURCE = 'data';
+const UPLOAD_TIMEOUT_MS = 30_000;
 const DEFAULTS = {
   base_image: true,
   pins: 'none',
@@ -224,15 +225,24 @@ async function saveMapImage(blob, worldId) {
   if (listing.files.includes(path)) return path;
 
   const file = new File([blob], filename, { type: 'image/png' });
-  const uploaded = await FilePicker.upload(
-    SOURCE,
-    folder,
-    file,
-    {},
-    { notify: false }
-  );
-  if (uploaded?.path !== path) throw new Error(translate('UploadFailed'));
-  return path;
+  let uploadTimer;
+  const uploadTimeout = new Promise((_, reject) => {
+    uploadTimer = setTimeout(
+      () => reject(new Error(translate('UploadTimeout'))),
+      UPLOAD_TIMEOUT_MS
+    );
+  });
+  try {
+    // FilePicker cannot cancel the upload. A late result never updates the Scene.
+    const uploaded = await Promise.race([
+      FilePicker.upload(SOURCE, folder, file, {}, { notify: false }),
+      uploadTimeout,
+    ]);
+    if (uploaded?.path !== path) throw new Error(translate('UploadFailed'));
+    return path;
+  } finally {
+    clearTimeout(uploadTimer);
+  }
 }
 
 async function imageDimensions(blob) {
@@ -329,6 +339,7 @@ async function syncSceneMap(scene = null) {
         ...dimensions,
         active: false,
         navigation: false,
+        ...(options.grid && map.encounter_grid ? { grid: { alpha: 0 } } : {}),
         levels: [
           {
             name: translate('Ground'),
