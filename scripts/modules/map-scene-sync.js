@@ -130,7 +130,7 @@ async function chooseImage(campaignId, maps, players, scene, levels) {
     modal: true,
     rejectClose: false,
     render: (_event, dialog) => {
-      const fields = dialog.form.elements;
+      const fields = dialog.element.querySelector('form').elements;
       const onLevelChange = () => {
         const level = levels.find(({ id }) => id === fields.levelId?.value);
         const saved = level?.getFlag(CONFIG.MODULE_ID, FLAG);
