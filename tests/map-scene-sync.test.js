@@ -18,7 +18,12 @@ const options = {
   grid: true,
   visibility: 'public',
 };
-const map = { id: 'map_1', name: 'Cave', campaign_id: 'campaign_1' };
+const map = {
+  id: 'map_1',
+  name: 'Cave',
+  campaign_id: 'campaign_1',
+  location_id: 'loc_1',
+};
 const folder = 'worlds/test-world/archivist-maps';
 
 test('map image download uses the authenticated PNG route and sends explicit export choices', async (t) => {
@@ -156,6 +161,35 @@ function mockFoundry(t) {
     },
   };
 }
+
+test('map dialog initializes its nested form in Foundry v14', async (t) => {
+  const { calls, create } = mockFoundry(t);
+  const fields = Object.fromEntries(
+    ['mapId', ...Object.keys(options)].map((name) => [name, {}])
+  );
+  t.mock.method(
+    foundry.applications.api.DialogV2,
+    'wait',
+    async ({ render }) => {
+      render(null, {
+        form: null,
+        element: {
+          querySelector: (selector) =>
+            selector === 'form' ? { elements: fields } : null,
+        },
+      });
+      return null;
+    }
+  );
+
+  await create();
+  assert.deepEqual(calls.errors, []);
+  assert.equal(fields.mapId.value, '');
+  assert.equal(fields.visibility.value, 'public');
+  assert.equal(fields.base_image.checked, true);
+  assert.equal(fields.fog.checked, true);
+  assert.equal(fields.grid.checked, false);
+});
 
 test('replacing a map updates only the chosen Level after saving its local file', async (t) => {
   const { calls, update, untouchedLevel } = mockFoundry(t);
