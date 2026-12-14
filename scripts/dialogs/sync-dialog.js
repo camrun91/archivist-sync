@@ -821,9 +821,11 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
               const sharedHtml = journalHtmlForSync(storedHtml, textPage);
               const archivistHtml = this._normalizeHtmlForComparison(archHtml);
               differs =
-                this._normalizeHtmlForComparison(sharedHtml) !== archivistHtml &&
+                this._normalizeHtmlForComparison(sharedHtml) !==
+                  archivistHtml &&
                 (sharedHtml === storedHtml ||
-                  this._normalizeHtmlForComparison(storedHtml) !== archivistHtml) &&
+                  this._normalizeHtmlForComparison(storedHtml) !==
+                    archivistHtml) &&
                 // Older saves can flatten the non-link HTML formatting too.
                 (sharedHtml === storedHtml ||
                   journalPageToMarkdown(textPage) !== archMd.trim());
