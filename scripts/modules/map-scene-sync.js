@@ -136,10 +136,10 @@ async function chooseImage(campaignId, maps, players, scene, levels) {
         const level = levels.find(({ id }) => id === fields.levelId?.value);
         const saved = level?.getFlag(CONFIG.MODULE_ID, FLAG);
         const sameCampaign = saved?.campaignId === campaignId;
-        const linkedMaps = maps.filter(
-          (map) =>
-            map.location_id === scene?.getFlag(CONFIG.MODULE_ID, 'archivistId')
-        );
+        const locationId = scene?.getFlag(CONFIG.MODULE_ID, 'archivistId');
+        const linkedMaps = locationId
+          ? maps.filter((map) => map.location_id === locationId)
+          : [];
         const mapId = sameCampaign
           ? saved.mapId
           : linkedMaps.length === 1
@@ -234,10 +234,16 @@ async function saveMapImage(blob, worldId) {
   });
   try {
     // FilePicker cannot cancel the upload. A late result never updates the Scene.
-    const uploaded = await Promise.race([
-      FilePicker.upload(SOURCE, folder, file, {}, { notify: false }),
-      uploadTimeout,
-    ]);
+    const upload = FilePicker.upload(
+      SOURCE,
+      folder,
+      file,
+      {},
+      { notify: false }
+    );
+    // A late failure after the timeout wins the race must not go unhandled.
+    upload.catch(() => {});
+    const uploaded = await Promise.race([upload, uploadTimeout]);
     if (uploaded?.path !== path) throw new Error(translate('UploadFailed'));
     return path;
   } finally {
@@ -374,7 +380,6 @@ export function registerMapSceneSync() {
   });
 
   Hooks.on('getSceneContextOptions', (_app, menu) => {
-    if (!hasAccess()) return;
     const getScene = (target) => {
       const row = target.closest(
         '[data-document-id], [data-entry-id], [data-scene-id]'
@@ -386,7 +391,7 @@ export function registerMapSceneSync() {
     menu.push({
       label: `${TEXT}.Update`,
       icon: 'fa-solid fa-map',
-      visible: (target) => Boolean(getScene(target)),
+      visible: (target) => hasAccess() && Boolean(getScene(target)),
       onClick: (_event, target) => {
         const scene = getScene(target);
         if (scene) return syncSceneMap(scene);
