@@ -7,6 +7,7 @@ import {
   setLocationParent,
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
+import { journalHtmlForSync, journalLinkTokens } from '../journal-links.js';
 
 const V2 = foundry.applications.api;
 
@@ -118,13 +119,36 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         else if (st === 'faction') image = 'icons/svg/village.svg';
       }
     } catch (_) {}
-    const htmlContent = this._getInfoHtml(page);
-    const rawContent = page?.text?.content || '';
+    let htmlContent = this._getInfoHtml(page);
+    const rawContent =
+      sheetType === 'journal'
+        ? journalLinkTokens(htmlContent)
+        : page?.text?.content || '';
     const pageUuid = page?.uuid || '';
     const gmNotes = String(flags.gmNotes || '').trim();
     const isGM = game.user?.isGM || false;
     // Edit mode controls whether info/title are editable
     this._editingInfo = !!this._editMode;
+    if (sheetType === 'journal' && !this._editingInfo) {
+      const textEditor =
+        foundry.applications.ux?.TextEditor?.implementation ||
+        globalThis.TextEditor;
+      if (textEditor?.enrichHTML) {
+        try {
+          htmlContent = await textEditor.enrichHTML(rawContent, {
+            relativeTo: page,
+            secrets: page?.isOwner ?? isGM,
+            documents: true,
+            embeds: false,
+            rolls: false,
+            links: false,
+            custom: false,
+          });
+        } catch (error) {
+          console.warn('[Archivist Sync] Unable to enrich journal links', error);
+        }
+      }
+    }
     // Recap/session date support
     let sessionDate = '';
     let sessionDateFormatted = '';
@@ -928,6 +952,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         }
       }
       if (infoPage && htmlRead) {
+        if (sheetType === 'journal') html = journalLinkTokens(html);
         const fmt = Number(infoPage?.text?.format ?? 0);
         console.log('[Archivist V2 Sheet] Updating page content');
         if (fmt === 2) {
@@ -1142,7 +1167,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           title: nameNow,
         });
         if (htmlRead) {
-          payload.content = Utils.toMarkdownIfHtml(String(html || ''));
+          payload.content = Utils.toMarkdownIfHtml(
+            journalHtmlForSync(html, infoPage)
+          );
         }
         result = await archivistApi.updateJournal(apiKey, payload);
         if (result && !result.success && result.isDescriptionTooLong) {

@@ -11,6 +11,7 @@ import { CONFIG } from './modules/config.js';
 import { settingsManager } from './modules/settings-manager.js';
 import { archivistApi } from './services/archivist-api.js';
 import { Utils } from './modules/utils.js';
+import { journalPageToMarkdown } from './modules/journal-links.js';
 import { linkIndexer } from './modules/links/indexer.js';
 import { AskChatWindow } from './dialogs/ask-chat-window.js';
 import { ensureChatSlot } from './sidebar/ask-chat-tab.js';
@@ -1255,6 +1256,17 @@ function installRealtimeSyncListeners() {
       const flags = parent?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
       const sheetType = String(flags?.sheetType || '').toLowerCase();
       if (!sheetType || !flags.archivistId) return;
+      if (sheetType === 'journal') {
+        await archivistApi.updateJournal(
+          apiKey,
+          Utils.markMarkdownPayload({
+            id: flags.archivistId,
+            title: parent?.name || page.name,
+            content: journalPageToMarkdown(page),
+          })
+        );
+        return;
+      }
 
       const html = Utils.extractPageHtml(page);
       // Already Markdown: the API layer sends it without parsing it again.
@@ -1302,16 +1314,6 @@ function installRealtimeSyncListeners() {
         // fields like successDefinition, not a free description), and name
         // changes are handled by the updateJournalEntry title-sync hook. So a
         // page-content edit has nothing to push — skip the redundant PATCH.
-        return;
-      } else if (sheetType === 'journal') {
-        res = await archivistApi.updateJournal(
-          apiKey,
-          Utils.markMarkdownPayload({
-            id: flags.archivistId,
-            title: parent?.name || page.name,
-            content: payload.description,
-          })
-        );
         return;
       }
 

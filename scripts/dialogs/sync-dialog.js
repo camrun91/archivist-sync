@@ -3,6 +3,12 @@ import { archivistApi } from '../services/archivist-api.js';
 import { CONFIG } from '../modules/config.js';
 import { Utils } from '../modules/utils.js';
 import {
+  journalHtmlForSync,
+  journalPageHtml,
+  journalPageToMarkdown,
+  restoreJournalLinks,
+} from '../modules/journal-links.js';
+import {
   createDefaultSortSpecs,
   cycleSortSpec,
   applySort,
@@ -811,13 +817,16 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
             // to clear a stale Foundry page.
             let differs;
             if (String(type) === 'Journal') {
-              const storedHtml =
-                Number(textPage?.text?.format ?? 0) === 2
-                  ? Utils.markdownToStoredHtml(stored)
-                  : stored;
+              const storedHtml = journalPageHtml(textPage);
+              const sharedHtml = journalHtmlForSync(storedHtml, textPage);
+              const archivistHtml = this._normalizeHtmlForComparison(archHtml);
               differs =
-                this._normalizeHtmlForComparison(storedHtml) !==
-                this._normalizeHtmlForComparison(archHtml);
+                this._normalizeHtmlForComparison(sharedHtml) !== archivistHtml &&
+                (sharedHtml === storedHtml ||
+                  this._normalizeHtmlForComparison(storedHtml) !== archivistHtml) &&
+                // Older saves can flatten the non-link HTML formatting too.
+                (sharedHtml === storedHtml ||
+                  journalPageToMarkdown(textPage) !== archMd.trim());
             } else {
               const foundryNormalized = this._normalizeTextForComparison(
                 Utils.toMarkdownIfHtml(stored)
@@ -1033,7 +1042,11 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
     if (changes.description) {
       // Convert markdown to HTML before storing in Foundry
       const markdownContent = String(changes.description.to || '');
-      const htmlContent = Utils.markdownToStoredHtml(markdownContent);
+      let htmlContent = Utils.markdownToStoredHtml(markdownContent);
+      if (d.type === 'Journal' || f.sheetType === 'journal') {
+        const page = (j.pages?.contents || []).find((p) => p.type === 'text');
+        htmlContent = restoreJournalLinks(page, htmlContent);
+      }
       await Utils.ensureJournalTextPage(j, htmlContent);
     }
     if (changes.image) {
