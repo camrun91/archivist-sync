@@ -9,7 +9,6 @@
 // Import all module components
 import { CONFIG } from './modules/config.js';
 import { settingsManager } from './modules/settings-manager.js';
-import { registerMapSceneSync } from './modules/map-scene-sync.js';
 import { archivistApi } from './services/archivist-api.js';
 import { Utils } from './modules/utils.js';
 import { linkIndexer } from './modules/links/indexer.js';
@@ -19,8 +18,6 @@ import { SyncDialog } from './dialogs/sync-dialog.js';
 import { WorldSetupDialog } from './dialogs/world-setup-dialog.js';
 // import { openV2SheetFor } from './modules/sheets/v2-sheets.js';
 import { LinkHelpers } from './modules/links/helpers.js';
-
-registerMapSceneSync();
 
 /**
  * Initialize the module when Foundry VTT is ready
