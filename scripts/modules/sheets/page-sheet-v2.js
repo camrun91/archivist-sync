@@ -7,7 +7,7 @@ import {
   setLocationParent,
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
-import { journalHtmlForSync, journalLinkTokens } from '../journal-links.js';
+import { journalHtmlToMarkdown, journalLinkTokens } from '../journal-links.js';
 
 const V2 = foundry.applications.api;
 
@@ -94,7 +94,10 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         const flagImg = String(f.image || '').trim();
         if (flagImg) image = flagImg;
       }
-      if (!image && (st === 'pc' || st === 'npc' || st === 'creature' || st === 'character')) {
+      if (
+        !image &&
+        (st === 'pc' || st === 'npc' || st === 'creature' || st === 'character')
+      ) {
         const actorId = (f.foundryRefs?.actors || [])[0];
         const actor = actorId ? game.actors?.get?.(actorId) : null;
         if (actor?.img) image = String(actor.img).trim();
@@ -111,7 +114,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       // Hub fallback removed
       // Final fallback: Foundry default icons per sheet type
       if (!image) {
-        if (st === 'creature') image = 'modules/archivist-sync/assets/icons/creature.svg';
+        if (st === 'creature')
+          image = 'modules/archivist-sync/assets/icons/creature.svg';
         else if (st === 'pc' || st === 'npc' || st === 'character')
           image = 'icons/svg/mystery-man.svg';
         else if (st === 'item') image = 'icons/svg/item-bag.svg';
@@ -145,7 +149,10 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
             custom: false,
           });
         } catch (error) {
-          console.warn('[Archivist Sync] Unable to enrich journal links', error);
+          console.warn(
+            '[Archivist Sync] Unable to enrich journal links',
+            error
+          );
         }
       }
     }
@@ -652,13 +659,24 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
                   creature: 'Creature',
                 }[String(flags.sheetType || '').toLowerCase()];
                 if (actorType) {
-                  await doc.setFlag(CONFIG.MODULE_ID, 'archivistType', actorType);
+                  await doc.setFlag(
+                    CONFIG.MODULE_ID,
+                    'archivistType',
+                    actorType
+                  );
                   if (flags.archivistId)
-                    await doc.setFlag(CONFIG.MODULE_ID, 'archivistId', flags.archivistId);
+                    await doc.setFlag(
+                      CONFIG.MODULE_ID,
+                      'archivistId',
+                      flags.archivistId
+                    );
                 }
                 if (previousActorId && previousActorId !== doc.id) {
                   const previousActor = game.actors?.get?.(previousActorId);
-                  await Utils.clearActorArchivistLink(previousActor, flags.archivistId);
+                  await Utils.clearActorArchivistLink(
+                    previousActor,
+                    flags.archivistId
+                  );
                 }
                 ui.notifications?.info?.('Linked actor to character');
                 this.render(false);
@@ -741,7 +759,15 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
     if (!grid) return;
     const flags = this._getArchivistFlags();
     const sheetType = String(flags.sheetType || '').toLowerCase();
-    const entityType = { pc: 'character', npc: 'character', creature: 'character', character: 'character', faction: 'faction', location: 'location', item: 'item' }[sheetType];
+    const entityType = {
+      pc: 'character',
+      npc: 'character',
+      creature: 'character',
+      character: 'character',
+      faction: 'faction',
+      location: 'location',
+      item: 'item',
+    }[sheetType];
     const archivistId = String(flags.archivistId || '');
     if (!entityType || !archivistId) {
       grid.innerHTML = '<span class="quest-empty-state">None</span>';
@@ -1086,7 +1112,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         // Markdown as HTML again.
         const payload = Utils.markMarkdownPayload({ title: nameNow });
         // Only include summary if we actually read editor content this cycle
-        if (htmlRead) payload.summary = Utils.toMarkdownIfHtml(String(html || ''));
+        if (htmlRead)
+          payload.summary = Utils.toMarkdownIfHtml(String(html || ''));
         if (sessionDate) {
           // Send full ISO (with time) using flags value if available
           let fullIso = '';
@@ -1167,9 +1194,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           title: nameNow,
         });
         if (htmlRead) {
-          payload.content = Utils.toMarkdownIfHtml(
-            journalHtmlForSync(html, infoPage)
-          );
+          payload.content = journalHtmlToMarkdown(html, infoPage);
         }
         result = await archivistApi.updateJournal(apiKey, payload);
         if (result && !result.success && result.isDescriptionTooLong) {
@@ -1229,7 +1254,10 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           );
           return;
         }
-        if (dropped.documentName === 'Actor' || dropped.documentName === 'Item') {
+        if (
+          dropped.documentName === 'Actor' ||
+          dropped.documentName === 'Item'
+        ) {
           const aid = dropped.getFlag(CONFIG.MODULE_ID, 'archivistId');
           if (!aid) {
             ui.notifications?.warn?.(
@@ -1331,7 +1359,12 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           if (apiKey && campaignId && toId && fromId) {
             const resolveType = (flags) => {
               const st = String(flags.sheetType || '').toLowerCase();
-              if (st === 'character' || st === 'pc' || st === 'npc' || st === 'creature')
+              if (
+                st === 'character' ||
+                st === 'pc' ||
+                st === 'npc' ||
+                st === 'creature'
+              )
                 return 'Character';
               if (st === 'item') return 'Item';
               if (st === 'location') return 'Location';
@@ -1370,7 +1403,12 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         doc?.parent?.getFlag?.(CONFIG.MODULE_ID, 'archivist') ||
         {};
       const dType = String(dFlags.sheetType || '').toLowerCase();
-      if (dType === 'character' || dType === 'pc' || dType === 'npc' || dType === 'creature')
+      if (
+        dType === 'character' ||
+        dType === 'pc' ||
+        dType === 'npc' ||
+        dType === 'creature'
+      )
         return 'characters';
       if (dType === 'item') return 'items';
       if (dType === 'faction') return 'factions';
@@ -1476,7 +1514,12 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         if (flagImg) image = flagImg;
       }
       if (!image) {
-        if (st === 'pc' || st === 'npc' || st === 'creature' || st === 'character') {
+        if (
+          st === 'pc' ||
+          st === 'npc' ||
+          st === 'creature' ||
+          st === 'character'
+        ) {
           const actorId = (f.foundryRefs?.actors || [])[0];
           const actor = actorId ? game.actors?.get?.(actorId) : null;
           if (actor?.img) image = String(actor.img).trim();
@@ -1493,7 +1536,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       }
       // Hub fallback removed
       if (!image) {
-        if (st === 'creature') return 'modules/archivist-sync/assets/icons/creature.svg';
+        if (st === 'creature')
+          return 'modules/archivist-sync/assets/icons/creature.svg';
         if (st === 'pc' || st === 'npc' || st === 'character')
           return 'icons/svg/mystery-man.svg';
         if (st === 'item') return 'icons/svg/item-bag.svg';
@@ -1594,7 +1638,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       const npcsEl = root.querySelector(
         '.tab[data-tab="npcs"] .archivist-grid, .tab[data-tab="npcs"] .npcs-grid'
       );
-      const creaturesEl = root.querySelector('.tab[data-tab="creatures"] .archivist-grid');
+      const creaturesEl = root.querySelector(
+        '.tab[data-tab="creatures"] .archivist-grid'
+      );
       if (pcsEl || npcsEl || creaturesEl) {
         let allCharIds = [];
         try {
@@ -1634,7 +1680,12 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         if (creaturesEl) creaturesEl.innerHTML = '';
         for (const id of allCharIds) {
           const bucket = classify(id);
-          const container = bucket === 'creature' ? creaturesEl : bucket === 'npc' ? npcsEl : pcsEl;
+          const container =
+            bucket === 'creature'
+              ? creaturesEl
+              : bucket === 'npc'
+                ? npcsEl
+                : pcsEl;
           if (!container) continue;
           const actor = byActorId(id);
           const targetDoc = actor || byId(id);
@@ -1967,7 +2018,12 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
     const st = String(f.sheetType || '').toLowerCase();
     const explicit = String(entry?.img || '').trim();
     if (explicit) return explicit;
-    if (st === 'pc' || st === 'npc' || st === 'creature' || st === 'character') {
+    if (
+      st === 'pc' ||
+      st === 'npc' ||
+      st === 'creature' ||
+      st === 'character'
+    ) {
       const actorId = (f.foundryRefs?.actors || [])[0];
       const actor = actorId ? game.actors?.get?.(actorId) : null;
       if (actor?.img) return String(actor.img).trim();
@@ -2004,7 +2060,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
     }
     const src = this._resolveLocalImageForUpload();
     if (!src) {
-      ui.notifications?.warn?.('No local image found to upload for this sheet.');
+      ui.notifications?.warn?.(
+        'No local image found to upload for this sheet.'
+      );
       return;
     }
     if (/^https?:\/\//i.test(src)) {
@@ -2016,7 +2074,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
     ui.notifications?.info?.('Uploading image to Archivist…');
     try {
       const res = await fetch(src);
-      if (!res.ok) throw new Error(`Could not read local image (HTTP ${res.status})`);
+      if (!res.ok)
+        throw new Error(`Could not read local image (HTTP ${res.status})`);
       const blob = await res.blob();
       const contentType = blob.type || 'image/png';
       const fileName = src.split('/').pop() || 'image';
@@ -2036,7 +2095,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       }
     } catch (e) {
       console.warn('[Archivist Sync][V2] Local image upload failed', e);
-      ui.notifications?.error?.('Image upload failed. See console for details.');
+      ui.notifications?.error?.(
+        'Image upload failed. See console for details.'
+      );
     }
   }
 }
@@ -2387,8 +2448,7 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
 
   async _prepareContext(_options) {
     const ctx = await super._prepareContext(_options);
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = flags.questData || {};
     const questName = qd.questName || qd.quest_name || '';
     if (!ctx.setup.name || ctx.setup.name === 'Quest') {
@@ -2412,17 +2472,17 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
         ? qd.relatedCharacters
         : Array.isArray(qd.related_characters)
           ? qd.related_characters
-        : [],
+          : [],
       relatedFactions: Array.isArray(qd.relatedFactions)
         ? qd.relatedFactions
         : Array.isArray(qd.related_factions)
           ? qd.related_factions
-        : [],
+          : [],
       relatedLocations: Array.isArray(qd.relatedLocations)
         ? qd.relatedLocations
         : Array.isArray(qd.related_locations)
           ? qd.related_locations
-        : [],
+          : [],
       relatedItems: Array.isArray(qd.relatedItems)
         ? qd.relatedItems
         : Array.isArray(qd.related_items)
@@ -2469,14 +2529,15 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
       ) ||
       statusFallback[ctx.quest.status] ||
       ctx.quest.status;
-    ctx.quest.statusIcon = {
-      planned: 'fa-compass',
-      'in-progress': 'fa-hourglass-half',
-      blocked: 'fa-ban',
-      failed: 'fa-skull-crossbones',
-      done: 'fa-check-circle',
-      'n/a': 'fa-question',
-    }[ctx.quest.status] || 'fa-question';
+    ctx.quest.statusIcon =
+      {
+        planned: 'fa-compass',
+        'in-progress': 'fa-hourglass-half',
+        blocked: 'fa-ban',
+        failed: 'fa-skull-crossbones',
+        done: 'fa-check-circle',
+        'n/a': 'fa-question',
+      }[ctx.quest.status] || 'fa-question';
     ctx.quest.categoryLabel =
       QuestPageSheetV2._localize(
         ctx.quest.questCategory && ctx.quest.questCategory !== 'n/a'
@@ -2534,8 +2595,7 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
     const entries = context.quest?.progressLog || [];
     list.innerHTML = '';
     if (!entries.length) {
-      list.innerHTML =
-        '<li class="quest-empty-state">No progress entries</li>';
+      list.innerHTML = '<li class="quest-empty-state">No progress entries</li>';
       return;
     }
     for (const entry of entries) {
@@ -2658,7 +2718,8 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
     // Seed select values (Handlebars has no per-option "selected" helper here)
     if (context.setup?.editingInfo) {
       const categorySelect = root.querySelector('.quest-category-select');
-      if (categorySelect) categorySelect.value = context.quest?.questCategory || 'n/a';
+      if (categorySelect)
+        categorySelect.value = context.quest?.questCategory || 'n/a';
       const statusSelect = root.querySelector('.quest-status-select');
       if (statusSelect) statusSelect.value = context.quest?.status || 'planned';
 
@@ -2686,8 +2747,7 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
   /** Persist the current objectives array (local flags + remote PATCH). */
   async _syncObjectives(objectives) {
     ArchivistBasePageSheetV2._invalidateQuestsCache();
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = { ...(flags.questData || {}), objectives };
     await this.document.setFlag(CONFIG.MODULE_ID, 'archivist', {
       ...flags,
@@ -2706,34 +2766,25 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
   }
 
   async _addObjective() {
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = flags.questData || {};
-    const objectives = Array.isArray(qd.objectives)
-      ? [...qd.objectives]
-      : [];
+    const objectives = Array.isArray(qd.objectives) ? [...qd.objectives] : [];
     objectives.push({ text: 'New Objective', status: 'pending' });
     await this._syncObjectives(objectives);
   }
 
   async _removeObjective(idx) {
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = flags.questData || {};
-    const objectives = Array.isArray(qd.objectives)
-      ? [...qd.objectives]
-      : [];
+    const objectives = Array.isArray(qd.objectives) ? [...qd.objectives] : [];
     objectives.splice(idx, 1);
     await this._syncObjectives(objectives);
   }
 
   async _updateObjective(idx, patch) {
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = flags.questData || {};
-    const objectives = Array.isArray(qd.objectives)
-      ? [...qd.objectives]
-      : [];
+    const objectives = Array.isArray(qd.objectives) ? [...qd.objectives] : [];
     if (!objectives[idx]) return;
     objectives[idx] = { ...objectives[idx], ...patch };
     // Skip the full re-render here (would drop focus mid-edit); commit silently.
@@ -2757,8 +2808,7 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
   async _linkQuestEntity(bucket, entityId, entityName) {
     const entityType = QuestPageSheetV2.BUCKET_TO_ENTITY_TYPE[bucket];
     if (!entityType) return;
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = flags.questData || {};
     const refs = Array.isArray(qd.relatedEntityRefs)
       ? [...qd.relatedEntityRefs]
@@ -2784,8 +2834,7 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
   /** Unlink an entity from this Quest's relatedEntityRefs. */
   async _unlinkQuestEntity(entityType, entityId) {
     if (!game.user?.isGM) return;
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = flags.questData || {};
     const refs = (
       Array.isArray(qd.relatedEntityRefs) ? qd.relatedEntityRefs : []
@@ -2793,7 +2842,8 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
       (r) =>
         !(
           String(r.entityId) === String(entityId) &&
-          String(r.entityType).toLowerCase() === String(entityType).toLowerCase()
+          String(r.entityType).toLowerCase() ===
+            String(entityType).toLowerCase()
         )
     );
     await this._commitQuestLinks(refs);
@@ -2801,8 +2851,7 @@ export class QuestPageSheetV2 extends ArchivistBasePageSheetV2 {
 
   async _commitQuestLinks(relatedEntityRefs) {
     ArchivistBasePageSheetV2._invalidateQuestsCache();
-    const flags =
-      this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+    const flags = this.document?.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
     const qd = { ...(flags.questData || {}), relatedEntityRefs };
     await this.document.setFlag(CONFIG.MODULE_ID, 'archivist', {
       ...flags,

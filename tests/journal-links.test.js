@@ -272,3 +272,24 @@ test(
     );
   }
 );
+
+test(
+  'resolved names in HTML journals are escaped in the synced Markdown',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    foundry.utils.fromUuidSync = () => ({ name: '# Notes *draft*' });
+    t.after(() => delete foundry.utils.fromUuidSync);
+    const page = {
+      type: 'text',
+      text: {
+        content: '<p>@UUID[Scene.a]</p><p>See @UUID[Scene.a]{the map}.</p>',
+        format: 1,
+      },
+    };
+    assert.equal(
+      journalPageToMarkdown(page),
+      '\\# Notes \\*draft\\*\n\nSee the map.'
+    );
+  }
+);

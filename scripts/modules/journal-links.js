@@ -151,13 +151,21 @@ export function journalLinkTokens(html) {
   return template.innerHTML;
 }
 
-export function journalHtmlForSync(html, page) {
+export function journalHtmlForSync(html, page, { markdown = false } = {}) {
   if (!hasDocumentLinks(html)) return html;
   const template = journalFragment(journalLinkTokens(html));
   for (const node of journalTextNodes(template.content)) {
-    node.data = labelsForJournalText(node.data, page);
+    node.data = labelsForJournalText(node.data, page, { markdown });
   }
   return template.innerHTML;
+}
+
+// HTML journal text as the Markdown sent to Archivist. Resolved document
+// names are escaped, since the HTML around them is stripped to Markdown.
+export function journalHtmlToMarkdown(html, page) {
+  return Utils.toMarkdownIfHtml(
+    journalHtmlForSync(html, page, { markdown: true })
+  );
 }
 
 export function journalPageToMarkdown(page) {
@@ -168,7 +176,7 @@ export function journalPageToMarkdown(page) {
   ) {
     return Utils.toMarkdownForPage(page, labelsForMarkdown(stored, page));
   }
-  return Utils.toMarkdownIfHtml(journalHtmlForSync(stored, page));
+  return journalHtmlToMarkdown(stored, page);
 }
 
 export function journalPageHtml(page) {
