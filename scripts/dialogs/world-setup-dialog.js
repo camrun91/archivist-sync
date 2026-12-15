@@ -18,9 +18,10 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
     this.isLoading = false;
     this.isValidatingApi = false;
     this.worlds = [];
+    const storedApiKey = settingsManager.getApiKey?.() || '';
     this.setupData = {
-      apiKey: '',
-      apiKeyValid: false,
+      apiKey: storedApiKey,
+      apiKeyValid: false, // a prefilled key must still be validated
       selectedWorldId: '',
       selectedWorldName: '',
       setupComplete: false,
@@ -574,9 +575,10 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         // API key is valid
         this.setupData.apiKey = apiKey;
         this.setupData.apiKeyValid = true;
+        this._validatedApiKey = apiKey;
 
-        // Save to settings
-        await settingsManager.setSetting('apiKey', apiKey);
+        // Save to this world and this browser
+        await settingsManager.setApiKey(apiKey);
 
         ui.notifications.info('API key validated successfully!');
 
@@ -1275,8 +1277,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           const v = String(s || '').trim();
           return v.startsWith('https://') ? v : undefined;
         };
-        const toPlain = (html) =>
-          Utils.toMarkdownIfHtml?.(String(html || '')) || String(html || '');
+        const toPlain = (html) => Utils.toMarkdownIfHtml(String(html || ''));
         const gatherDescription = () => {
           try {
             const docType = doc?.documentName;
@@ -1318,27 +1319,28 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         if (kind === 'PC' || kind === 'NPC' || kind === 'CREATURE') {
           const image = httpsOnly(doc?.img);
           const description = gatherDescription();
-          return {
+          // Already Markdown: the API layer must not parse it as HTML again.
+          return Utils.markMarkdownPayload({
             character_name: String(doc?.name || ''),
             ...(description ? { description } : {}),
             ...(image ? { image } : {}),
-          };
+          });
         }
         if (kind === 'Item') {
           const image = httpsOnly(doc?.img);
           const description = gatherDescription();
-          return {
+          return Utils.markMarkdownPayload({
             name: String(doc?.name || ''),
             ...(description ? { description } : {}),
             ...(image ? { image } : {}),
-          };
+          });
         }
         if (kind === 'Location') {
           const description = gatherDescription();
-          return {
+          return Utils.markMarkdownPayload({
             name: String(doc?.name || ''),
             ...(description ? { description } : {}),
-          };
+          });
         }
         return {};
       };
@@ -2173,7 +2175,9 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         try {
           const name = c.character_name || c.name || actor?.name || 'Character';
           const html = Utils.toMarkdownIfHtml(String(c.description || ''));
-          const imageUrl = c.image || undefined;
+          // Pass an authoritative absent value through so a reused sheet can
+          // clear artwork removed in Archivist.
+          const imageUrl = c.image;
           const targetFolderId =
             archivistType === 'CREATURE' ? this.setupData.destinations.creature : archivistType === 'NPC' ? this.setupData.destinations.npc : this.setupData.destinations.pc;
 
@@ -2299,7 +2303,9 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         try {
           const name = i.name || item.name || 'Item';
           const html = Utils.toMarkdownIfHtml(String(i.description || ''));
-          const imageUrl = i.image || undefined;
+          // Pass an authoritative absent value through so a reused sheet can
+          // clear artwork removed in Archivist.
+          const imageUrl = i.image;
           const targetFolderId = this.setupData.destinations.item;
 
           console.debug(`[World Setup] Creating journal for Item:`, {
@@ -2511,7 +2517,9 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             const folderId = j.folder_id
               ? folderIdMap.get(String(j.folder_id)) || journalRootFolderId
               : journalRootFolderId;
-            const html = Utils.toMarkdownIfHtml(String(j.content || j.summary || ''));
+            const html = Utils.markdownToStoredHtml(
+              Utils.archivistBodyText('Journal', j)
+            );
             const imageUrl =
               typeof j.cover_image === 'string' && j.cover_image.trim()
                 ? j.cover_image.trim()
@@ -2818,15 +2826,17 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           sort: sortValue,
         });
         if (journal) {
-          if (s.session_date) {
-            try {
+          try {
+            if (s.session_date) {
               await journal.setFlag(
                 CONFIG.MODULE_ID,
                 'sessionDate',
                 String(s.session_date)
               );
-            } catch (_) {}
-          }
+            } else {
+              await journal.unsetFlag(CONFIG.MODULE_ID, 'sessionDate');
+            }
+          } catch (_) {}
         }
       }
 
@@ -2963,6 +2973,15 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
               event.preventDefault();
               this._onValidateApiKey(event);
             }
+          });
+          apiKeyInput.addEventListener('input', () => {
+            const typed = apiKeyInput.value.trim();
+            const validated = String(this._validatedApiKey || '').trim();
+            this.setupData.apiKeyValid = !!validated && typed === validated;
+            const nextBtn = this.element.querySelector(
+              '[data-action="nextStep"]'
+            );
+            if (nextBtn) nextBtn.disabled = !this._canProceedFromCurrentStep();
           });
           apiKeyInput.dataset.bound = 'true';
         }

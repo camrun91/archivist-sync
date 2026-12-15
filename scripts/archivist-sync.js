@@ -148,6 +148,11 @@ Hooks.once('ready', async function () {
 
   // Register module settings and menu
   settingsManager.registerSettings();
+  try {
+    await settingsManager.syncApiKeyStores();
+  } catch (e) {
+    console.warn('[Archivist Sync] API key sync failed', e);
+  }
   // Ensure organized folders exist (always during ready) so imports land correctly
   try {
     await Utils.ensureArchivistFolders();
@@ -946,13 +951,30 @@ export { CONFIG, settingsManager, archivistApi, Utils };
  * Real-Time Sync: listen to Foundry CRUD and POST/PATCH/DELETE to Archivist
  * Only runs for GMs and when a world is selected & setting enabled.
  */
+let realtimeListenersInstalled = false;
+
 function installRealtimeSyncListeners() {
   const isGM = game.user?.isGM;
   if (!isGM) return; // Only the GM client should perform API writes
+  if (realtimeListenersInstalled) return;
 
-  const apiKey = settingsManager.getApiKey();
+  const initialApiKey = settingsManager.getApiKey();
   const worldId = settingsManager.getSelectedWorldId();
-  if (!apiKey || !worldId) return;
+  if (!initialApiKey || !worldId) return;
+  realtimeListenersInstalled = true;
+
+  // Resolve the current key on every event so a cleared or replaced key
+  // takes effect without reinstalling the listeners.
+  let apiKey = initialApiKey;
+  const Hooks = {
+    on: (name, fn) =>
+      globalThis.Hooks.on(name, (...args) => {
+        const current = settingsManager.getApiKey();
+        if (!current) return;
+        apiKey = current;
+        return fn(...args);
+      }),
+  };
 
   const toItemPayload = (item) => {
     const name = item?.name || 'Item';
@@ -961,12 +983,12 @@ function installRealtimeSyncListeners() {
     const desc = String(
       item?.system?.description?.value || item?.system?.description || ''
     );
-    return {
+    return Utils.markMarkdownPayload({
       name,
-      description: Utils.toMarkdownIfHtml?.(desc) || desc,
+      description: Utils.toMarkdownIfHtml(desc),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   };
 
   const toCharacterPayload = (actor) =>
@@ -978,12 +1000,12 @@ function installRealtimeSyncListeners() {
     const cleaned = Utils.stripLeadingImage?.(html) ?? html;
     const rawImg = String(page?.parent?.img || '').trim();
     const image = rawImg.startsWith('https://') ? rawImg : undefined;
-    return {
+    return Utils.markMarkdownPayload({
       name,
-      description: Utils.toMarkdownIfHtml?.(cleaned) || cleaned,
+      description: Utils.toMarkdownForPage(page, cleaned),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   };
   const toLocationPayload = (page) => {
     const name = page?.name || 'Location';
@@ -992,12 +1014,12 @@ function installRealtimeSyncListeners() {
     const cleaned = Utils.stripLeadingImage?.(html) ?? html;
     const rawImg = String(page?.parent?.img || '').trim();
     const image = rawImg.startsWith('https://') ? rawImg : undefined;
-    return {
+    return Utils.markMarkdownPayload({
       name,
-      description: Utils.toMarkdownIfHtml?.(cleaned) || cleaned,
+      description: Utils.toMarkdownForPage(page, cleaned),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   };
 
   // Helpers to scope realtime side-effects to Archivist-managed documents
@@ -1047,7 +1069,10 @@ function installRealtimeSyncListeners() {
       const pages = entry.pages?.contents || [];
       const textPage = pages.find((p) => p.type === 'text') || pages[0];
       const html = textPage?.text?.content || '';
-      const description = Utils.toMarkdownIfHtml?.(html) || html || '';
+      // Converted here, so each payload below is marked as Markdown and the
+      // API layer does not parse it as HTML again.
+      const description = Utils.toMarkdownIfHtml(html);
+      const md = (payload) => Utils.markMarkdownPayload(payload);
 
       let res = { success: false, data: null };
       if (
@@ -1062,42 +1087,54 @@ function installRealtimeSyncListeners() {
           type: sheetType === 'creature' ? 'Creature' : sheetType === 'npc' ? 'NPC' : 'PC',
           campaign_id: worldId,
         };
-        res = await archivistApi.createCharacter(apiKey, payload);
+        res = await archivistApi.createCharacter(apiKey, md(payload));
       } else if (sheetType === 'item') {
-        res = await archivistApi.createItem(apiKey, {
-          name: entry.name || 'Item',
-          description,
-          campaign_id: worldId,
-        });
+        res = await archivistApi.createItem(
+          apiKey,
+          md({
+            name: entry.name || 'Item',
+            description,
+            campaign_id: worldId,
+          })
+        );
       } else if (sheetType === 'location') {
         const rawImg = String(entry?.img || '').trim();
         const image = rawImg.startsWith('https://') ? rawImg : undefined;
-        res = await archivistApi.createLocation(apiKey, {
-          name: entry.name || 'Location',
-          description,
-          ...(image ? { image } : {}),
-          campaign_id: worldId,
-        });
+        res = await archivistApi.createLocation(
+          apiKey,
+          md({
+            name: entry.name || 'Location',
+            description,
+            ...(image ? { image } : {}),
+            campaign_id: worldId,
+          })
+        );
       } else if (sheetType === 'faction') {
         const rawImg = String(entry?.img || '').trim();
         const image = rawImg.startsWith('https://') ? rawImg : undefined;
-        res = await archivistApi.createFaction(apiKey, {
-          name: entry.name || 'Faction',
-          description,
-          ...(image ? { image } : {}),
-          campaign_id: worldId,
-        });
+        res = await archivistApi.createFaction(
+          apiKey,
+          md({
+            name: entry.name || 'Faction',
+            description,
+            ...(image ? { image } : {}),
+            campaign_id: worldId,
+          })
+        );
       } else if (sheetType === 'quest') {
         res = await archivistApi.createQuest(apiKey, {
           worldId,
           questName: entry.name || 'Quest',
         });
       } else if (sheetType === 'journal') {
-        res = await archivistApi.createJournal(apiKey, {
-          world_id: worldId,
-          title: entry.name || 'Journal',
-          content: description,
-        });
+        res = await archivistApi.createJournal(
+          apiKey,
+          md({
+            world_id: worldId,
+            title: entry.name || 'Journal',
+            content: description,
+          })
+        );
       }
 
       if (res.success && res.data?.id) {
@@ -1206,10 +1243,14 @@ function installRealtimeSyncListeners() {
       if (meta?.id && metaType === 'recap') {
         const title = page.name;
         const html = Utils.extractPageHtml(page);
-        await archivistApi.updateSession(apiKey, meta.id, {
-          title,
-          summary: Utils.toMarkdownIfHtml?.(html) || html,
-        });
+        await archivistApi.updateSession(
+          apiKey,
+          meta.id,
+          Utils.markMarkdownPayload({
+            title,
+            summary: Utils.toMarkdownForPage(page, html),
+          })
+        );
         return;
       }
 
@@ -1219,7 +1260,10 @@ function installRealtimeSyncListeners() {
       if (!sheetType || !flags.archivistId) return;
 
       const html = Utils.extractPageHtml(page);
-      const payload = { description: Utils.toMarkdownIfHtml?.(html) || html };
+      // Already Markdown: the API layer sends it without parsing it again.
+      const payload = Utils.markMarkdownPayload({
+        description: Utils.toMarkdownForPage(page, html),
+      });
 
       if (
         sheetType === 'pc' ||
@@ -1247,10 +1291,14 @@ function installRealtimeSyncListeners() {
           payload
         );
       } else if (sheetType === 'recap') {
-        await archivistApi.updateSession(apiKey, flags.archivistId, {
-          title: parent?.name || page.name,
-          summary: payload.description,
-        });
+        await archivistApi.updateSession(
+          apiKey,
+          flags.archivistId,
+          Utils.markMarkdownPayload({
+            title: parent?.name || page.name,
+            summary: payload.description,
+          })
+        );
         return;
       } else if (sheetType === 'quest') {
         // Quest page content is not a synced API field (quests use structured
@@ -1259,11 +1307,14 @@ function installRealtimeSyncListeners() {
         // page-content edit has nothing to push — skip the redundant PATCH.
         return;
       } else if (sheetType === 'journal') {
-        res = await archivistApi.updateJournal(apiKey, {
-          id: flags.archivistId,
-          title: parent?.name || page.name,
-          content: Utils.toMarkdownIfHtml?.(html) || html,
-        });
+        res = await archivistApi.updateJournal(
+          apiKey,
+          Utils.markMarkdownPayload({
+            id: flags.archivistId,
+            title: parent?.name || page.name,
+            content: payload.description,
+          })
+        );
         return;
       }
 
@@ -1367,8 +1418,81 @@ function installRealtimeSyncListeners() {
     }
   });
 
-  // Delete custom sheets when the JournalEntry itself is deleted
-  Hooks.on('preDeleteJournalEntry', async (entry) => {
+  // Delete custom sheets when the JournalEntry itself is deleted.
+  // Defer the Archivist-side decision until every preDelete in this turn has
+  // registered. A bulk delete of duplicate sheets otherwise sees each sibling
+  // still in game.journal and skips the remote delete for all of them.
+  const pendingSheetDeletes = new Map();
+  let flushChain = Promise.resolve();
+
+  const flushArchivistSheetDelete = async (archivistId, bucket) => {
+    const survivors = (game.journal?.contents || []).filter((j) => {
+      if (bucket.ids.has(String(j.id))) return false;
+      return Utils.journalReferencesArchivistId(j, archivistId);
+    });
+    // World Setup can give a linked Actor, Item, or Scene the same
+    // archivistId as this journal sheet. That core document isn't in
+    // game.journal, so it wouldn't show up as a survivor above — check it
+    // separately before treating this as the last Foundry sheet.
+    const hasLinkedCoreDocument =
+      Utils.coreDocumentReferencesArchivistId(archivistId);
+    if (survivors.length || hasLinkedCoreDocument) {
+      console.log(
+        '[RTS] Skipping Archivist delete: other sheets still reference this record',
+        { archivistId, remaining: survivors.length, hasLinkedCoreDocument }
+      );
+      ui.notifications?.info?.(
+        survivors.length
+          ? `Removed the duplicate sheet. "${bucket.name}" is still in Archivist — ${survivors.length} other sheet${survivors.length > 1 ? 's' : ''} still reference${survivors.length > 1 ? '' : 's'} it.`
+          : `Removed the duplicate sheet. "${bucket.name}" is still in Archivist — a linked Actor, Item, or Scene still references it.`
+      );
+      return;
+    }
+
+    const confirmed = await foundry.applications.api.DialogV2.confirm({
+      window: { title: 'Delete from Archivist?' },
+      content:
+        `<p>This is the only Foundry sheet for <strong>${foundry.utils.escapeHTML(bucket.name || 'this record')}</strong>.</p>` +
+        `<p>Deleting it here also <strong>permanently deletes it from Archivist</strong> for everyone in the campaign. This cannot be undone.</p>` +
+        `<p>Delete from Archivist too, or keep the Archivist record and only remove the Foundry sheet?</p>`,
+      yes: { label: 'Delete from Archivist', icon: 'fa-solid fa-trash' },
+      no: { label: 'Keep in Archivist', icon: 'fa-solid fa-cloud' },
+      defaultYes: false,
+      rejectClose: false,
+    });
+    if (!confirmed) {
+      console.log('[RTS] GM kept the Archivist record; only the Foundry sheet is removed', {
+        archivistId,
+      });
+      return;
+    }
+
+    // The dialog can stay open while the key is cleared or replaced, so
+    // resolve it again before the destructive call.
+    const currentKey = settingsManager.getApiKey();
+    if (!currentKey) return;
+    apiKey = currentKey;
+
+    const st = bucket.sheetType;
+    if (
+      (st === 'pc' || st === 'npc' || st === 'creature' || st === 'character') &&
+      archivistApi.deleteCharacter
+    ) {
+      await archivistApi.deleteCharacter(apiKey, archivistId);
+    } else if (st === 'item' && archivistApi.deleteItem) {
+      await archivistApi.deleteItem(apiKey, archivistId);
+    } else if (st === 'location' && archivistApi.deleteLocation) {
+      await archivistApi.deleteLocation(apiKey, archivistId);
+    } else if (st === 'faction' && archivistApi.deleteFaction) {
+      await archivistApi.deleteFaction(apiKey, archivistId);
+    } else if (st === 'quest') {
+      await archivistApi.deleteQuest(apiKey, archivistId);
+    } else if (st === 'journal') {
+      await archivistApi.deleteJournal(apiKey, archivistId);
+    }
+  };
+
+  Hooks.on('preDeleteJournalEntry', (entry) => {
     try {
       if (
         !settingsManager.isRealtimeSyncEnabled?.() ||
@@ -1379,23 +1503,29 @@ function installRealtimeSyncListeners() {
       const id = flags?.archivistId;
       const st = String(flags?.sheetType || '').toLowerCase();
       if (!id) return;
-      if (st === 'recap') return; // Never create/delete recaps
-      if (
-        (st === 'pc' || st === 'npc' || st === 'creature' || st === 'character') &&
-        archivistApi.deleteCharacter
-      ) {
-        await archivistApi.deleteCharacter(apiKey, id);
-      } else if (st === 'item' && archivistApi.deleteItem) {
-        await archivistApi.deleteItem(apiKey, id);
-      } else if (st === 'location' && archivistApi.deleteLocation) {
-        await archivistApi.deleteLocation(apiKey, id);
-      } else if (st === 'faction' && archivistApi.deleteFaction) {
-        await archivistApi.deleteFaction(apiKey, id);
-      } else if (st === 'quest') {
-        await archivistApi.deleteQuest(apiKey, id);
-      } else if (st === 'journal') {
-        await archivistApi.deleteJournal(apiKey, id);
+      if (st === 'recap' || st === 'session') return; // Never create/delete recaps
+
+      let bucket = pendingSheetDeletes.get(id);
+      if (!bucket) {
+        bucket = {
+          ids: new Set(),
+          sheetType: st,
+          name: entry.name || 'this record',
+        };
+        pendingSheetDeletes.set(id, bucket);
+        queueMicrotask(() => {
+          pendingSheetDeletes.delete(id);
+          // Distinct records each get their own bucket; run their confirms
+          // one after another so a multi-select delete does not open a
+          // stack of destructive DialogV2 windows at once.
+          flushChain = flushChain
+            .catch(() => {})
+            .then(() => flushArchivistSheetDelete(id, bucket))
+            .catch((e) => console.warn('[RTS] preDeleteJournalEntry failed', e));
+        });
       }
+      bucket.ids.add(String(entry.id));
+      if (entry.name) bucket.name = entry.name;
     } catch (e) {
       console.warn('[RTS] preDeleteJournalEntry failed', e);
     }

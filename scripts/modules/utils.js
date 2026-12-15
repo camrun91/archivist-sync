@@ -1,5 +1,13 @@
 import { CONFIG } from './config.js';
 
+/** Daggerheart actor types whose data model exposes a bare `system.description`. */
+const DAGGERHEART_DESCRIPTION_TYPES = new Set([
+  'adversary',
+  'npc',
+  'environment',
+  'party',
+]);
+
 /**
  * Utility functions for Archivist Sync Module
  */
@@ -131,6 +139,29 @@ export class Utils {
       ];
     }
 
+    // Daggerheart (Foundryborne): PCs keep prose under system.biography.*,
+    // while the isNPC data models (adversary, npc, environment, party) expose a
+    // bare system.description. Companions have neither; do not invent a path.
+    if (sysId === 'daggerheart') {
+      if (isPC)
+        return [
+          'system.biography.background',
+          'system.biography.connections',
+          'system.description',
+        ];
+      if (
+        DAGGERHEART_DESCRIPTION_TYPES.has(
+          String(actor?.type || '').toLowerCase()
+        )
+      )
+        return [
+          'system.description',
+          'system.notes',
+          'system.biography.background',
+        ];
+      return [];
+    }
+
     // Generic fallbacks
     return [
       'system.details.biography.value',
@@ -145,7 +176,7 @@ export class Utils {
   /**
    * Compute the preferred WRITE path for projecting an Actor description back into the system.
    * @param {Actor} actor
-   * @returns {string} A dot-path suitable for Actor.update({ [path]: html })
+   * @returns {string|null} A dot-path suitable for Actor.update({ [path]: html }), or null when none exists
    */
   static getActorDescriptionWritePath(actor) {
     const sysId = this.getSystemId();
@@ -158,6 +189,21 @@ export class Utils {
       if (isPC) return 'system.details.biography.backstory';
       if (isNPC) return 'system.details.publicNotes';
       return 'system.details.publicNotes';
+    }
+
+    // Daggerheart (Foundryborne). Must stay in sync with the projection adapter
+    // and with getActorDescriptionReadPaths(), or a write lands somewhere the
+    // read never looks. Companions have no prose field — return null so the
+    // caller reports that rather than updating a non-schema path.
+    if (sysId === 'daggerheart') {
+      if (isPC) return 'system.biography.background';
+      if (
+        DAGGERHEART_DESCRIPTION_TYPES.has(
+          String(actor?.type || '').toLowerCase()
+        )
+      )
+        return 'system.description';
+      return null;
     }
 
     // Generic destination
@@ -228,11 +274,24 @@ export class Utils {
           system: this.getSystemId(),
           actorId: actor?.id,
           actorName: actor?.name,
+          actorType: actor?.type,
           destPath,
           markdownLength: String(markdown ?? '').length,
         }
       );
     } catch (_) {}
+    if (!destPath) {
+      try {
+        console.warn(
+          '[Utils.projectActorDescription] No destination field on this actor type',
+          {
+            system: this.getSystemId(),
+            actorType: actor?.type,
+          }
+        );
+      } catch (_) {}
+      return null;
+    }
     const html = this.markdownToStoredHtml(String(markdown ?? ''));
     await actor.update({ [destPath]: html });
     return destPath;
@@ -457,6 +516,89 @@ export class Utils {
     }
   }
   /**
+   * True when a text field still holds HTML that must be converted to
+   * Markdown before it is sent to Archivist. Most callers convert with
+   * `toMarkdownIfHtml` first, and parsing their Markdown output as HTML a
+   * second time decodes the character references and escaped pipes it wrote
+   * (`&#xa0;`, `A\|B`) and can read `x<y | y>z` across two cells as a tag.
+   * - No HTML tag at all: Markdown or plain text, leave it alone.
+   * - Active content (`<script>`, `<iframe>`, `<svg>`, ...): always convert,
+   *   so it is stripped rather than passed through.
+   * - Stored Foundry HTML (`looksLikeStoredHtml`): convert it.
+   * - Otherwise convert, unless a pipe-table delimiter row outside any HTML
+   *   element marks it as Markdown (e.g. a table this module serialized, or
+   *   one after a leading `<strong>` label). A `| --- |` line inside `<pre>`
+   *   or a cell is HTML content and does not count.
+   * Callers that already produced Markdown should mark the payload with
+   * `markMarkdownPayload` instead of relying on this check.
+   * @param {string} text
+   * @returns {boolean}
+   */
+  static isHtmlToConvert(text) {
+    const raw = String(text ?? '');
+    if (this.isActiveHtml(raw)) return true;
+    // A tag counts when some `>` follows its name. Testing the opener only on
+    // the text up to the last `>` says the same in one pass, where `[^>]*>`
+    // would rescan to the end from every unterminated `<p `.
+    const opener =
+      /<\/?(?:p|div|span|br|hr|h[1-6]|ul|ol|li|dl|dt|dd|pre|code|blockquote|b|i|u|s|strong|em|del|ins|mark|small|sub|sup|a|img|figure|figcaption|table|caption|colgroup|col|thead|tbody|tfoot|tr|td|th|section|article|header|footer|main|aside|nav|details|summary|font|center)(?=[\s/>])/i;
+    const hasTag =
+      raw.includes('<!--') ||
+      opener.test(raw.slice(0, raw.lastIndexOf('>') + 1));
+    if (!hasTag) return false;
+    if (this.looksLikeStoredHtml(raw)) return true;
+    return !this._hasMarkdownTableDelimiter(this._textOutsideHtmlElements(raw));
+  }
+
+  /**
+   * True when the text holds a tag for active or embedded content, which is
+   * never sent to Archivist as written.
+   * @param {string} text
+   * @returns {boolean}
+   */
+  static isActiveHtml(text) {
+    return /<(?:script|style|iframe|frame|frameset|object|embed|applet|svg|math|template|noscript|link|meta|base|form|input|button|textarea|select)(?=[\s/>])/i.test(
+      String(text ?? '')
+    );
+  }
+
+  /** Marks a payload whose text fields already hold Markdown. */
+  static MARKDOWN_PAYLOAD = Symbol.for('archivist-sync.markdownPayload');
+
+  /**
+   * Mark a payload whose description/summary/content were already converted
+   * to Markdown, so the API layer does not guess and parse them again. The
+   * marker is a symbol key, so it is never serialized into the request body.
+   * @template T
+   * @param {T} payload
+   * @returns {T}
+   */
+  static markMarkdownPayload(payload) {
+    if (payload && typeof payload === 'object') {
+      payload[this.MARKDOWN_PAYLOAD] = true;
+    }
+    return payload;
+  }
+
+  /**
+   * True when some line is a pipe-table delimiter row by markdown-it's rule:
+   * only `|`, `-`, `:` and spaces, at least one `-`, indented fewer than four
+   * columns, and either a `|` of its own or a header line with one above it
+   * (a one-column table may use a bare `:--`).
+   * @param {string} text
+   * @returns {boolean}
+   */
+  static _hasMarkdownTableDelimiter(text) {
+    const lines = String(text ?? '').split(/\r?\n/);
+    return lines.some(
+      (line, i) =>
+        /^ {0,3}[-:|][-:| \t]*$/.test(line) &&
+        line.includes('-') &&
+        (line.includes('|') || (i > 0 && lines[i - 1].includes('|')))
+    );
+  }
+
+  /**
    * Convert HTML to Markdown (naive conversion: strip HTML tags, keep text)
    * @param {any} value - The value to convert
    * @returns {string} Plain text
@@ -465,24 +607,467 @@ export class Utils {
     const s = String(value ?? '');
     if (!s) return '';
     try {
-      // Insert explicit newlines for common block elements before stripping tags
-      let pre = s
-        .replace(/\r\n/g, '\n')
-        .replace(/<br\s*\/?>(?!\n)/gi, '\n')
-        .replace(/<\/p\s*>/gi, '\n\n')
-        .replace(/<\/(div|section|article|header|footer|aside)\s*>/gi, '\n\n')
-        .replace(/<li\b[^>]*>/gi, '\n• ')
-        .replace(/<\/(h1|h2|h3|h4|h5|h6)\s*>/gi, '\n\n');
+      const br = this._HTML_BREAK;
+      const pre = this._markHtmlBreaks(this._escapeHtmlMarkers(s));
       const tmp = document.createElement('div');
       tmp.innerHTML = pre;
-      let text = tmp.textContent || tmp.innerText || '';
+      this._replaceHtmlTablesWithMarkdown(tmp);
+      let text = (tmp.textContent || tmp.innerText || '').replaceAll(br, '\n');
       // Normalize multiple blank lines to at most two to create paragraphs
       text = text.replace(/\n{3,}/g, '\n\n');
-      return text.trim();
+      return this._restoreHtmlMarkers(text.trim());
     } catch (_) {
       return s;
     }
   }
+
+  /**
+   * Collapse runs of HTML's collapsible whitespace (space, tab, CR, LF, FF)
+   * to one space and trim them. Non-breaking, em and other Unicode spaces
+   * render with their own width, so they are kept as written.
+   * @param {string} value
+   * @returns {string}
+   */
+  static _foldHtmlWhitespace(value) {
+    return String(value ?? '')
+      .replace(/[ \t\n\r\f]+/g, ' ')
+      .replace(/^ | $/g, '');
+  }
+
+  /**
+   * Build a GFM pipe table from plain-text cells. Cell whitespace is collapsed
+   * and pipes are escaped so the Markdown renderer splits the row back into
+   * the same cells.
+   * @param {string[][]} rows first row is the header
+   * @param {string[]} [alignments] 'left' | 'center' | 'right' | ''
+   * @returns {string}
+   */
+  static _markdownTableFromCells(rows, alignments = []) {
+    const width = Math.max(0, ...rows.map((row) => row.length));
+    if (!width) return '';
+    // Markdown renderers trim every Unicode space at a cell's edges, so a
+    // leading/trailing non-breaking or em space is written as a character
+    // reference to survive the round trip.
+    const ref = (m) =>
+      Array.from(m, (ch) => `&#x${ch.codePointAt(0).toString(16)};`).join('');
+    // Length of the backslash run ending right before `end`.
+    const backslashesBefore = (text, end) => {
+      let start = end;
+      while (start > 0 && text[start - 1] === '\\') start -= 1;
+      return end - start;
+    };
+    const cell = (value) => {
+      let text = this._foldHtmlWhitespace(value).replace(/^\s+/, ref);
+      // Trailing whitespace and the backslashes before it are found by
+      // walking back from the end, not by an unanchored regex, so a long
+      // backslash run cannot make this quadratic. A backslash run before the
+      // trailing reference would escape its `&`, so it is doubled to stay
+      // literal.
+      let end = text.length;
+      while (end > 0 && /\s/.test(text[end - 1])) end -= 1;
+      if (end < text.length) {
+        const run = backslashesBefore(text, end);
+        text =
+          text.slice(0, end) +
+          text.slice(end - run, end) +
+          ref(text.slice(end));
+      }
+      // Spans are ordered and pipe offsets only grow, so one cursor walks
+      // both lists once.
+      const spans = this._markdownCodeSpans(text);
+      let k = 0;
+      const inCode = (at) => {
+        while (k < spans.length && spans[k].closeIdx <= at) k += 1;
+        return k < spans.length && at >= spans[k].openEnd;
+      };
+      // Escape only what the row syntax needs: a pipe, plus any backslash
+      // run right before it. Other backslashes stay as written, like the
+      // rest of this plain-text conversion, so `C:\Temp` in backticks is
+      // not doubled. The row splitter drops the one backslash before each
+      // pipe; inside a code span the rest stay literal, so the run is kept
+      // as written there instead of doubled. Each piece between pipes is
+      // read once, so this stays linear.
+      const pieces = text.split('|');
+      let out = pieces[0];
+      let at = pieces[0].length;
+      for (let i = 1; i < pieces.length; i += 1) {
+        const previous = pieces[i - 1];
+        const run = backslashesBefore(previous, previous.length);
+        if (!inCode(at - run)) out += previous.slice(previous.length - run);
+        out += '\\|' + pieces[i];
+        at += 1 + pieces[i].length;
+      }
+      return out;
+    };
+    const line = (row) =>
+      '| ' +
+      Array.from({ length: width }, (_v, i) => cell(row[i])).join(' | ') +
+      ' |';
+    const marker = (i) => {
+      const align = alignments[i];
+      if (align === 'center') return ':---:';
+      if (align === 'right') return '---:';
+      if (align === 'left') return ':---';
+      return '---';
+    };
+    const separator =
+      '| ' +
+      Array.from({ length: width }, (_v, i) => marker(i)).join(' | ') +
+      ' |';
+    return [line(rows[0]), separator, ...rows.slice(1).map(line)].join('\n');
+  }
+
+  /**
+   * Mark explicit breaks for common block elements before stripping tags. A
+   * marker (not a plain newline) lets table conversion tell an editor-made
+   * break apart from collapsible source whitespace. Opening tags are matched
+   * quote-aware, so `<p title="a > b">` is consumed whole instead of leaving
+   * `b">` behind as text.
+   * @param {string} html
+   * @returns {string}
+   */
+  static _markHtmlBreaks(html) {
+    const br = this._HTML_BREAK;
+    const li = '\uE003';
+    const block = /^(?:p|div|section|article|header|footer|aside|h[1-6])$/;
+    // One pass over whole tags (and comments), so a `<p` inside another
+    // tag's quoted attribute is consumed with that tag, never matched alone.
+    const source = String(html ?? '').replace(/\r\n/g, '\n');
+    let out = '';
+    let cursor = 0;
+    for (const token of this._scanHtmlTags(source)) {
+      out += source.slice(cursor, token.index);
+      cursor = token.end;
+      const match = source.slice(token.index, token.end);
+      if (token.comment) {
+        out += match;
+        continue;
+      }
+      const name = token.name.toLowerCase();
+      let replacement = match;
+      // A name must end at a tag boundary: `<p-card>` is not `<p>`.
+      if (token.rest && !/^[\s/]/.test(token.rest)) {
+        // Not a tag this marks; keep it as written.
+      } else if (token.slash) {
+        if (block.test(name)) replacement = br + br;
+      } else if (name === 'br') {
+        replacement = br;
+        // `<br>` also takes the newline that follows it.
+        if (source[token.end] === '\n') cursor += 1;
+      } else if (block.test(name)) {
+        // Opening block tags break too, so `<td>First<p>Second</p></td>`
+        // is seen as two lines; extra breaks collapse later.
+        replacement = br;
+      } else if (name === 'li') {
+        replacement = br + li;
+      }
+      out += replacement;
+    }
+    out += source.slice(cursor);
+    return (
+      out
+        // A list item's text stays on its bullet even when wrapped in <p>:
+        // drop the breaks and source whitespace right after the marker, but
+        // keep the break before a nested item so it starts its own line.
+        .replace(new RegExp(`${li}(?:[ \\t\\n\\f]|${br}(?!${li}))*`, 'g'), '• ')
+    );
+  }
+
+  /**
+   * Find HTML tags and comments in one linear pass, matching what
+   * `/<!--[\s\S]*?-->|<(\/?)([a-z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi`
+   * finds. That regex rescans to the end of the text from every `<` that
+   * never closes, which is quadratic; here the end of each run of attribute
+   * text is precomputed right to left, so every `<` is checked in constant
+   * time.
+   * @param {string} source
+   * @param {{ wordBoundary?: boolean }} [opts] wordBoundary: the name ends
+   *   at a word boundary as `\b` would place it (trailing hyphens become
+   *   attribute text)
+   * @returns {{index:number, end:number, comment:boolean, slash:boolean,
+   *   name:string, rest:string}[]}
+   */
+  static _scanHtmlTags(source, { wordBoundary = false } = {}) {
+    const s = String(source ?? '');
+    const n = s.length;
+    // tagEnd[i]: index of the `>` closing attribute text that starts at i,
+    // or -1. Quoted values are skipped whole; an unclosed quote fails.
+    const tagEnd = new Int32Array(n + 1).fill(-1);
+    let nextDouble = -1;
+    let nextSingle = -1;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const ch = s[i];
+      if (ch === '>') tagEnd[i] = i;
+      else if (ch === '"' || ch === "'") {
+        const close = ch === '"' ? nextDouble : nextSingle;
+        tagEnd[i] = close === -1 ? -1 : tagEnd[close + 1];
+      } else tagEnd[i] = tagEnd[i + 1];
+      if (ch === '"') nextDouble = i;
+      else if (ch === "'") nextSingle = i;
+    }
+    const tokens = [];
+    let commentsOpen = true;
+    let i = s.indexOf('<');
+    while (i !== -1) {
+      if (commentsOpen && s.startsWith('<!--', i)) {
+        const close = s.indexOf('-->', i + 4);
+        if (close !== -1) {
+          const end = close + 3;
+          tokens.push({
+            index: i,
+            end,
+            comment: true,
+            slash: false,
+            name: '',
+            rest: '',
+          });
+          i = s.indexOf('<', end);
+          continue;
+        }
+        // No `-->` after this one, so none after any later `<!--` either.
+        commentsOpen = false;
+      }
+      let j = i + 1;
+      const slash = s[j] === '/';
+      if (slash) j += 1;
+      if (j < n && /[a-z]/i.test(s[j])) {
+        let k = j + 1;
+        while (k < n && /[\w-]/.test(s[k])) k += 1;
+        if (wordBoundary) while (s[k - 1] === '-') k -= 1;
+        const gt = tagEnd[k];
+        if (gt !== -1) {
+          tokens.push({
+            index: i,
+            end: gt + 1,
+            comment: false,
+            slash,
+            name: s.slice(j, k),
+            rest: s.slice(k, gt),
+          });
+          i = s.indexOf('<', gt + 1);
+          continue;
+        }
+      }
+      i = s.indexOf('<', i + 1);
+    }
+    return tokens;
+  }
+
+  /** Private-use marker for an explicit break during HTML-to-Markdown. */
+  static _HTML_BREAK = '\uE002';
+
+  /**
+   * The break (U+E002) and list (U+E003) markers are private-use
+   * characters, which icon fonts also use, so source text holding them, as
+   * characters or numeric references that the HTML parser would decode,
+   * is escaped first: each becomes U+E004 plus a letter, and U+E004 itself
+   * is escaped too. `_restoreHtmlMarkers` turns them back after conversion.
+   * @param {string} html
+   * @returns {string}
+   */
+  static _escapeHtmlMarkers(html) {
+    return String(html ?? '').replace(
+      /[\uE002-\uE004]|&#(?:[xX]0*[eE]00([2-4])(?![\da-fA-F])|0*5734([6-8])(?!\d));?/g,
+      (match, hex, dec) => {
+        const code =
+          match.length === 1
+            ? match.charCodeAt(0) - 0xe000
+            : hex
+              ? Number(hex)
+              : Number(dec) - 4;
+        return '\uE004' + 'abc'[code - 2];
+      }
+    );
+  }
+
+  /** Undo `_escapeHtmlMarkers` on converted text. */
+  static _restoreHtmlMarkers(text) {
+    return String(text ?? '').replace(/\uE004([abc])/g, (_m, letter) =>
+      String.fromCharCode(0xe002 + 'abc'.indexOf(letter))
+    );
+  }
+
+  /**
+   * An element's child elements, walked through sibling links. Copying the
+   * live `children` collection index by index is quadratic in some DOMs.
+   * @param {Element} el
+   * @returns {Element[]}
+   */
+  static _elementChildren(el) {
+    if (!el || !('firstElementChild' in el)) {
+      return Array.from(el?.children ?? []);
+    }
+    const out = [];
+    for (let c = el.firstElementChild; c; c = c.nextElementSibling) out.push(c);
+    return out;
+  }
+
+  /**
+   * Replace each <table> under `root` with a Markdown pipe table text node so
+   * textContent-based HTML-to-Markdown conversion keeps rows and cells.
+   * @param {Element} root
+   */
+  static _replaceHtmlTablesWithMarkdown(root) {
+    const tables = Array.from(root?.querySelectorAll?.('table') ?? []);
+    // A nested table cannot live in a pipe-table cell, and converting the
+    // inner one first would leak its Markdown syntax into the outer cell.
+    // Leave any table that holds or sits inside another as plain text.
+    // Each table is paired with its nearest enclosing table, so deep
+    // nesting costs one short walk per table, not a search of every table
+    // inside it. Marking both sides marks every table in a chain.
+    const nested = new Set();
+    for (const table of tables) {
+      const outer = table.parentElement?.closest?.('table');
+      if (!outer) continue;
+      nested.add(table);
+      nested.add(outer);
+    }
+    for (const table of tables) {
+      if (nested.has(table)) continue;
+      // A pipe-table cell cannot hold line breaks, so a table with
+      // preformatted content is left to plain text extraction rather than
+      // folding its significant whitespace.
+      if (table.querySelectorAll('pre').length) continue;
+      // Rows in display order: <thead>, body rows, then <tfoot> wherever it
+      // appears in the source. The HTML parser always puts a row directly
+      // in its section, so its parent says which one without walking up.
+      const section = (tr) => {
+        const parent = String(tr.parentElement?.tagName || '').toUpperCase();
+        return parent === 'THEAD' ? 0 : parent === 'TFOOT' ? 2 : 1;
+      };
+      const rows = Array.from(table.querySelectorAll('tr'))
+        .filter((tr) => tr.closest('table') === table)
+        .map((tr, index) => ({ tr, index, rank: section(tr) }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map(({ tr }) => tr);
+      const cellRows = rows.map((tr) =>
+        this._elementChildren(tr).filter((c) => /^(TD|TH)$/i.test(c.tagName))
+      );
+      const nonEmpty = cellRows.filter((cells) => cells.length);
+      // Merged cells have no pipe-table form; enumerating them per row would
+      // shift later cells into the wrong column, so keep the table as text.
+      // Any span other than 1 counts: rowspan="0" spans to the section end.
+      const spans = (c) =>
+        ['rowspan', 'colspan'].some((name) => {
+          const value = c.getAttribute(name);
+          return value != null && value.trim() !== '' && Number(value) !== 1;
+        });
+      if (nonEmpty.some((cells) => cells.some(spans))) continue;
+      // Every row is padded to the widest one. Past the same 0x10000-cell
+      // budget the renderers use, a ragged table would balloon the payload,
+      // so keep it as text instead.
+      const width = Math.max(...nonEmpty.map((cells) => cells.length));
+      const padding = nonEmpty.reduce(
+        (sum, cells) => sum + (width - cells.length),
+        0
+      );
+      if (padding > 0x10000) continue;
+      const doc = root.ownerDocument;
+      // Keep the caption as a paragraph above the table so its text is not
+      // lost when the table element is replaced.
+      const caption = this._elementChildren(table)
+        .filter((c) => /^CAPTION$/i.test(c.tagName))
+        .map((c) => {
+          // Fold source whitespace per line but keep explicit breaks
+          // (`<br>`, paragraphs) as markers; they become newlines later.
+          const lines = String(c.textContent || '')
+            .split(this._HTML_BREAK)
+            .map((line) => this._foldHtmlWhitespace(line));
+          // Trim empty edge lines with one slice, not a shift per line.
+          const first = lines.findIndex(Boolean);
+          if (first === -1) return '';
+          const last = lines.findLastIndex(Boolean);
+          return lines.slice(first, last + 1).join(this._HTML_BREAK);
+        })
+        .filter(Boolean)
+        .join(this._HTML_BREAK);
+      const lead = caption ? '\n\n' + caption : '';
+      if (!nonEmpty.length) {
+        // No cells to tabulate: keep whatever text the table held, caption
+        // included.
+        table.replaceWith(
+          doc.createTextNode('\n\n' + (table.textContent || '') + '\n\n')
+        );
+        continue;
+      }
+      const alignments = nonEmpty[0].map((c) => {
+        const align = (c.getAttribute('align') || c.style?.textAlign || '')
+          .trim()
+          .toLowerCase();
+        return ['left', 'center', 'right'].includes(align) ? align : '';
+      });
+      // Breaks at a cell's edges (e.g. the <p> Foundry's editor wraps cell
+      // text in) are dropped; a break inside a cell cannot be written in a
+      // pipe row, so such a table is left to plain text extraction.
+      const br = this._HTML_BREAK;
+      // Edges are found by walking in from each end, not with `[…]+$`,
+      // which would retry a long inner whitespace run from every position.
+      const isEdge = (ch) =>
+        ch === ' ' ||
+        ch === '\t' ||
+        ch === '\n' ||
+        ch === '\r' ||
+        ch === '\f' ||
+        ch === br;
+      const trimEdges = (text) => {
+        let start = 0;
+        let end = text.length;
+        while (start < end && isEdge(text[start])) start += 1;
+        while (end > start && isEdge(text[end - 1])) end -= 1;
+        return text.slice(start, end);
+      };
+      const texts = nonEmpty.map((cells) =>
+        cells.map((c) => trimEdges(String(c.textContent || '')))
+      );
+      if (texts.some((row) => row.some((t) => t.includes(br)))) continue;
+      const markdown = this._markdownTableFromCells(texts, alignments);
+      table.replaceWith(doc.createTextNode(lead + '\n\n' + markdown + '\n\n'));
+    }
+  }
+
+  static firstPresent(...values) {
+    for (const value of values) {
+      if (value != null) return String(value);
+    }
+    return '';
+  }
+
+  /**
+   * Resolve the prose body for an Archivist record.
+   *
+   * Field naming differs per type: compendium entities use `description`,
+   * Sessions put their recap in `summary`, and Journals keep the body in
+   * `content` with `summary` holding only a short blurb — so a single
+   * `description || summary || content` chain imports a Journal's blurb as if
+   * it were the whole entry. An explicit empty string is kept; only
+   * absent/null fields fall through.
+   *
+   * @param {string} type Archivist record type ('Journal', 'Session', ...)
+   * @param {object} row
+   * @returns {string}
+   */
+  static archivistBodyText(type, row) {
+    if (!row) return '';
+    if (String(type) === 'Journal') {
+      return this.firstPresent(row.content, row.description, row.summary);
+    }
+    return this.firstPresent(row.description, row.summary, row.content);
+  }
+
+  /**
+   * Allow only http(s), mailto, and in-page fragments in fallback Markdown
+   * links. The surrounding text is already HTML-escaped.
+   * @param {string} href
+   * @returns {string} original escaped href, or empty if rejected
+   */
+  static _safeMarkdownHref(href) {
+    const raw = String(href ?? '').trim();
+    if (!raw) return '';
+    const decoded = raw.replace(/&amp;/g, '&');
+    if (/^(https?:|mailto:|#)/i.test(decoded)) return raw;
+    return '';
+  }
+
   /**
    * Log messages with module prefix
    * @param {string} message - The message to log
@@ -519,17 +1104,691 @@ export class Utils {
    * @param {string} markdown
    * @returns {string} sanitized HTML
    */
+  /**
+   * Scan a Markdown link/image destination starting right after its opening
+   * `(`, honoring balanced inner parentheses.
+   */
+  static _scanMarkdownDestination(str, start) {
+    const len = str.length;
+    let i = start;
+    let href;
+    if (str.startsWith('&lt;', start)) {
+      const closeIdx = str.indexOf('&gt;', start + 4);
+      if (closeIdx === -1) return null;
+      href = str.slice(start + 4, closeIdx);
+      if (!href || href.includes('&lt;')) return null;
+      i = closeIdx + 4;
+    } else {
+      let depth = 0;
+      while (i < len) {
+        const ch = str[i];
+        if (ch === '(') {
+          depth += 1;
+          i += 1;
+          continue;
+        }
+        if (ch === ')') {
+          if (depth === 0) break;
+          depth -= 1;
+          i += 1;
+          continue;
+        }
+        if (/\s/.test(ch)) break;
+        i += 1;
+      }
+      if (i === start) return null;
+      href = str.slice(start, i);
+    }
+
+    let idx = i;
+    let title;
+    let titleEsc;
+    let j = i;
+    let sawSpace = false;
+    while (j < len && /\s/.test(str[j])) {
+      j += 1;
+      sawSpace = true;
+    }
+    if (sawSpace && str[j] === '"') {
+      const closeIdx = str.indexOf('"', j + 1);
+      if (closeIdx !== -1) {
+        title = str.slice(j + 1, closeIdx);
+        idx = closeIdx + 1;
+      }
+    } else if (sawSpace && str.startsWith('&quot;', j)) {
+      const closeIdx = str.indexOf('&quot;', j + 6);
+      if (closeIdx !== -1) {
+        titleEsc = str.slice(j + 6, closeIdx);
+        idx = closeIdx + 6;
+      }
+    }
+    if (str[idx] !== ')') return null;
+    return { href, title, titleEsc, end: idx + 1 };
+  }
+
+  /** Replace Markdown links or images with parked HTML. */
+  static _replaceMarkdownLinks(str, isImage, park) {
+    const marker = isImage ? '![' : '[';
+    let out = '';
+    let i = 0;
+    while (i < str.length) {
+      const idx = str.indexOf(marker, i);
+      if (idx === -1) {
+        out += str.slice(i);
+        break;
+      }
+      out += str.slice(i, idx);
+      const labelStart = idx + marker.length;
+      const labelEnd = this._scanMarkdownLabelEnd(str, labelStart);
+      const validLabel = isImage
+        ? labelEnd !== -1
+        : labelEnd !== -1 && labelEnd > labelStart;
+      if (!validLabel || str[labelEnd + 1] !== '(') {
+        out += marker[0];
+        i = idx + 1;
+        continue;
+      }
+      const label = str.slice(labelStart, labelEnd);
+      const dest = this._scanMarkdownDestination(str, labelEnd + 2);
+      if (!dest) {
+        out += marker[0];
+        i = idx + 1;
+        continue;
+      }
+      const safe = this._safeMarkdownHref(dest.href);
+      if (!safe) {
+        out += str.slice(idx, dest.end);
+        i = dest.end;
+        continue;
+      }
+      const title = dest.title || dest.titleEsc;
+      const titleAttr = title ? ' title="' + title + '"' : '';
+      if (isImage) {
+        out += park(
+          '<img src="' + safe + '" alt="' + label + '"' + titleAttr + '>'
+        );
+      } else {
+        const renderedLabel = this._formatMarkdownInline(label);
+        out += park(
+          '<a href="' + safe + '"' + titleAttr + '>' + renderedLabel + '</a>'
+        );
+      }
+      i = dest.end;
+    }
+    return out;
+  }
+
+  /** Find the closing bracket paired with a Markdown link/image label. */
+  static _scanMarkdownLabelEnd(str, start) {
+    let depth = 0;
+    for (let i = start; i < str.length; i += 1) {
+      if (str[i] === '[') {
+        depth += 1;
+      } else if (str[i] === ']') {
+        if (depth === 0) return i;
+        depth -= 1;
+      }
+    }
+    return -1;
+  }
+
+  /** Apply the non-structural emphasis passes used by the inline fallback. */
+  static _formatMarkdownInline(text) {
+    return String(text ?? '')
+      .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/~~(.+?)~~/g, '<s>$1</s>')
+      .replace(/(?<!\w)[*_](?=\S)(.+?)(?<=\S)[*_](?!\w)/g, '<em>$1</em>');
+  }
+
+  /**
+   * Find code spans whose opening and closing backtick runs match, as the
+   * fallback renderer reads them.
+   * @param {string} str
+   * @returns {{openIdx:number, openEnd:number, closeIdx:number, closeEnd:number}[]}
+   */
+  static _markdownCodeSpans(str) {
+    // Collect every backtick run once, then pair each opener with the next
+    // run of the same length through a per-length cursor, so the scan stays
+    // linear however many runs are unmatched.
+    const runs = [];
+    for (const match of String(str).matchAll(/`+/g)) {
+      let slashes = 0;
+      for (let j = match.index - 1; j >= 0 && str[j] === '\\'; j -= 1) {
+        slashes += 1;
+      }
+      runs.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        escaped: slashes % 2 === 1,
+      });
+    }
+    const byLength = new Map();
+    runs.forEach((run, index) => {
+      const length = run.end - run.start;
+      if (!byLength.has(length)) byLength.set(length, { list: [], next: 0 });
+      byLength.get(length).list.push(index);
+    });
+    const spans = [];
+    for (let r = 0; r < runs.length; r += 1) {
+      const run = runs[r];
+      // An escaped first backtick is literal; the rest of the run may open.
+      const openIdx = run.start + (run.escaped ? 1 : 0);
+      const length = run.end - openIdx;
+      if (!length) continue;
+      const same = byLength.get(length);
+      if (!same) continue;
+      while (same.next < same.list.length && same.list[same.next] <= r) {
+        same.next += 1;
+      }
+      if (same.next === same.list.length) continue;
+      const close = same.list[same.next];
+      spans.push({
+        openIdx,
+        openEnd: run.end,
+        closeIdx: runs[close].start,
+        closeEnd: runs[close].end,
+      });
+      r = close;
+    }
+    return spans;
+  }
+
+  /** Replace code spans whose opening and closing backtick runs match. */
+  static _replaceMarkdownCodeSpans(str, park) {
+    let out = '';
+    let i = 0;
+    for (const span of this._markdownCodeSpans(str)) {
+      out += str.slice(i, span.openIdx);
+      out += park(
+        '<code>' +
+          foundry.utils.escapeHTML(str.slice(span.openEnd, span.closeIdx)) +
+          '</code>'
+      );
+      i = span.closeEnd;
+    }
+    return out + str.slice(i);
+  }
+
+  /**
+   * Render inline markdown (emphasis, code, backslash escapes) to HTML.
+   * Protects Markdown escapes before HTML encoding so escaped angle brackets
+   * cannot be mistaken for autolinks.
+   * @param {string} text
+   * @returns {string}
+   */
+  static _renderMarkdownInline(text) {
+    const parked = [];
+    const park = (value) => '\uE000' + (parked.push(value) - 1) + '\uE001';
+    const withoutCode = this._replaceMarkdownCodeSpans(
+      String(text ?? ''),
+      park
+    );
+    const protectedEscapes = withoutCode.replace(
+      /\\([\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E])/g,
+      (_m, ch) => park(foundry.utils.escapeHTML(ch))
+    );
+    const protectedReferences = protectedEscapes.replace(
+      /&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/gi,
+      (reference) => park(reference)
+    );
+    const escaped = foundry.utils.escapeHTML(protectedReferences);
+    const withoutImages = this._replaceMarkdownLinks(escaped, true, park);
+    const withoutLinks = this._replaceMarkdownLinks(withoutImages, false, park);
+    // An autolink cannot contain `<`, so a candidate stops at the next
+    // `&lt;` instead of rescanning to the end from every one of them.
+    const withoutAutolinks = withoutLinks.replace(
+      /&lt;((?:(?!&lt;|&gt;)[^\s<>])+)&gt;/gi,
+      (m, value) => {
+        const isHttp = /^https?:\/\//i.test(value);
+        const isMailto = /^mailto:/i.test(value);
+        const isEmail = !isMailto && /^[^@\s<>]+@[^@\s<>]+$/.test(value);
+        if (!isHttp && !isMailto && !isEmail) return m;
+        const href = isEmail ? 'mailto:' + value : value;
+        const safe = this._safeMarkdownHref(href);
+        if (!safe) return m;
+        const linkText = isEmail ? value : safe;
+        return park('<a href="' + safe + '">' + linkText + '</a>');
+      }
+    );
+    const formatted = this._formatMarkdownInline(withoutAutolinks);
+    const token = /\uE000(\d+)\uE001/g;
+    let restored = formatted;
+    for (let pass = 0; pass <= parked.length; pass += 1) {
+      const next = restored.replace(token, (_m, i) => parked[Number(i)] ?? '');
+      if (next === restored) break;
+      restored = next;
+    }
+    return restored;
+  }
+
+  /**
+   * Split a table row into trimmed cells, as markdown-it's `escapedSplit`
+   * does: a pipe right after a backslash is literal (the backslash is
+   * dropped), and an empty first or last segment (optional outer pipes) is
+   * removed. A row without pipes is one cell; ` | ` is zero cells.
+   * @param {string} line
+   * @returns {string[]}
+   */
+  static _splitMarkdownTableRow(line = '') {
+    const text = String(line ?? '').trim();
+    const cells = [];
+    let current = '';
+    let lastPos = 0;
+    for (let pos = 0; pos < text.length; pos += 1) {
+      if (text[pos] !== '|') continue;
+      if (pos > 0 && text[pos - 1] === '\\') {
+        current += text.slice(lastPos, pos - 1);
+        lastPos = pos;
+      } else {
+        cells.push(current + text.slice(lastPos, pos));
+        current = '';
+        lastPos = pos + 1;
+      }
+    }
+    cells.push(current + text.slice(lastPos));
+    if (cells.length && cells[0] === '') cells.shift();
+    if (cells.length && cells.at(-1) === '') cells.pop();
+    return cells.map((cell) => cell.trim());
+  }
+
+  /**
+   * Block-level markdown renderer used when no markdown-it global is present.
+   * Supports the headings, lists, quotes, code, rules, tables and paragraphs
+   * emitted by Archivist.
+   * @param {string} markdown
+   * @returns {string}
+   */
+  static _renderMarkdownFallback(markdown) {
+    const lines = String(markdown ?? '')
+      .replace(/\r\n/g, '\n')
+      .split('\n');
+    const out = [];
+    let i = 0;
+
+    const isBlank = (l) => !String(l).trim();
+    // CommonMark-ish fence: 3+ backticks or tildes, optional info string
+    // (`c++`, `objective-c`, ` ``` rust,ignore `). Must match isBlockStart or
+    // the paragraph loop consumes nothing and the outer loop never advances.
+    const fenceOpen = (l) => String(l).match(/^\s*([`~]{3,})(.*)$/);
+    const isBlockStart = (l) =>
+      /^\s*(?:#{1,6}\s|>)/.test(l) ||
+      !!fenceOpen(l) ||
+      /^\s*(?:[-*+]|\d+[.)])\s+/.test(l) ||
+      /^\s*(?:[-*_]\s*){3,}$/.test(l);
+    // Leading columns (a tab advances to the next multiple of 4). Like
+    // markdown-it, a line indented 4+ columns is code, never table syntax.
+    const indentOf = (l) => {
+      let col = 0;
+      for (const ch of String(l ?? '')) {
+        if (ch === ' ') col += 1;
+        else if (ch === '\t') col += 4 - (col % 4);
+        else break;
+      }
+      return col;
+    };
+    // Header + delimiter detection mirrors markdown-it's table rule: the
+    // delimiter holds only `|`, `-`, `:` and spaces (no `- ` list start),
+    // the header must contain a pipe, and both must have the same number of
+    // columns.
+    const tableAlignment = (index) => {
+      const header = lines[index];
+      const delimiter = lines[index + 1];
+      if (delimiter == null) return null;
+      if (indentOf(header) >= 4 || indentOf(delimiter) >= 4) return null;
+      const delim = String(delimiter).trim();
+      if (delim.length < 2 || !/^[-:|][-:|\s]*$/.test(delim)) return null;
+      if (delim[0] === '-' && /\s/.test(delim[1])) return null;
+      const parts = delim.split('|');
+      const aligns = [];
+      for (let k = 0; k < parts.length; k += 1) {
+        const t = parts[k].trim();
+        if (!t) {
+          if (k === 0 || k === parts.length - 1) continue;
+          return null;
+        }
+        if (!/^:?-+:?$/.test(t)) return null;
+        if (t.endsWith(':')) {
+          aligns.push(t.startsWith(':') ? 'center' : 'right');
+        } else {
+          aligns.push(t.startsWith(':') ? 'left' : '');
+        }
+      }
+      if (!String(header).includes('|')) return null;
+      const count = this._splitMarkdownTableRow(header).length;
+      if (count === 0 || count !== aligns.length) return null;
+      return aligns;
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      if (isBlank(line)) {
+        i += 1;
+        continue;
+      }
+
+      // Tables first, like markdown-it: a confirmed header + delimiter wins
+      // over heading/list/rule syntax, so `# | Item` or a bare `---` delimiter
+      // still form a table.
+      const alignment = tableAlignment(i);
+      if (alignment) {
+        const renderRow = (cells, tag) => {
+          const html = alignment.map((align, column) => {
+            const style = align ? ` style="text-align:${align}"` : '';
+            const content = this._renderMarkdownInline(cells[column] ?? '');
+            return `<${tag}${style}>${content}</${tag}>`;
+          });
+          return `<tr>${html.join('')}</tr>`;
+        };
+        const header = renderRow(this._splitMarkdownTableRow(line), 'th');
+        const rows = [];
+        // Same guard as markdown-it: stop the table once padding short rows
+        // would add more than 0x10000 empty cells, so a small journal cannot
+        // expand into a huge DOM.
+        let autocompleted = 0;
+        i += 2;
+        while (
+          i < lines.length &&
+          !isBlank(lines[i]) &&
+          !isBlockStart(lines[i]) &&
+          indentOf(lines[i]) < 4
+        ) {
+          // A pipe-less row is one cell and ` | ` is none; short rows are
+          // padded. Over-wide rows never earn credit against the cap.
+          const cells = this._splitMarkdownTableRow(lines[i]);
+          autocompleted += Math.max(0, alignment.length - cells.length);
+          if (autocompleted > 0x10000) break;
+          rows.push(renderRow(cells, 'td'));
+          i += 1;
+        }
+        const body = rows.length ? `<tbody>${rows.join('')}</tbody>` : '';
+        out.push(`<table><thead>${header}</thead>${body}</table>`);
+        continue;
+      }
+
+      // Fenced code — verbatim, no inline processing.
+      const fence = fenceOpen(line);
+      if (fence) {
+        const marker = fence[1][0];
+        const fenceLen = fence[1].length;
+        const info = String(fence[2] || '').trim().split(/\s+/)[0] || '';
+        const isClose = (l) => {
+          const m = String(l).match(/^\s*([`~]+)\s*$/);
+          return !!(m && m[1][0] === marker && m[1].length >= fenceLen);
+        };
+        const body = [];
+        i += 1;
+        while (i < lines.length && !isClose(lines[i])) {
+          body.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1; // closing fence
+        const lang = info.replace(/[^\w+#.-]/g, '');
+        const cls = lang ? ' class="language-' + lang + '"' : '';
+        out.push(
+          '<pre><code' +
+            cls +
+            '>' +
+            foundry.utils.escapeHTML(body.join('\n')) +
+            '</code></pre>'
+        );
+        continue;
+      }
+
+      const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
+      if (heading) {
+        const level = heading[1].length;
+        out.push(
+          '<h' +
+            level +
+            '>' +
+            this._renderMarkdownInline(heading[2].trim()) +
+            '</h' +
+            level +
+            '>'
+        );
+        i += 1;
+        continue;
+      }
+
+      if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
+        out.push('<hr>');
+        i += 1;
+        continue;
+      }
+
+      if (/^\s*>\s?/.test(line)) {
+        const body = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          body.push(lines[i].replace(/^\s*>\s?/, ''));
+          i += 1;
+        }
+        out.push(
+          '<blockquote>' +
+            this._renderMarkdownFallback(body.join('\n')) +
+            '</blockquote>'
+        );
+        continue;
+      }
+
+      if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+        out.push(this._renderMarkdownList(lines, i, 0));
+        i = this._lastListIndex;
+        continue;
+      }
+
+      // Paragraph: accumulate until a blank line or the start of another block.
+      // If a block-start form is not handled above, still advance so a future
+      // syntax cannot freeze import/sync the way unmatched ```c++ did.
+      const body = [];
+      const paraStart = i;
+      while (
+        i < lines.length &&
+        !isBlank(lines[i]) &&
+        !isBlockStart(lines[i]) &&
+        !tableAlignment(i)
+      ) {
+        body.push(lines[i]);
+        i += 1;
+      }
+      if (i === paraStart) i += 1;
+      out.push(
+        '<p>' +
+          this._renderMarkdownInline(body.join('\n')).replace(/\n/g, '<br>') +
+          '</p>'
+      );
+    }
+
+    return out.join('');
+  }
+
+  /**
+   * Render a (possibly nested) markdown list starting at `start`.
+   * Sets `_lastListIndex` to the first line after the list.
+   * @param {string[]} lines
+   * @param {number} start
+   * @param {number} depth
+   * @returns {string}
+   */
+  static _renderMarkdownList(lines, start, depth) {
+    let i = start;
+    const first = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+/);
+    const baseIndent = first[1].length;
+    const ordered = /\d/.test(first[2]);
+    const items = [];
+
+    // Guard against a malformed document nesting without end.
+    if (depth > 8) {
+      this._lastListIndex = i + 1;
+      return '';
+    }
+
+    while (i < lines.length) {
+      const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (!m) {
+        // Soft-wrapped item: indented text with no new marker stays in the
+        // current <li>. A less-indented or blank line ends the list.
+        const cont = String(lines[i]).match(/^(\s+)(\S.*)$/);
+        if (
+          items.length &&
+          cont &&
+          cont[1].length > baseIndent &&
+          !/^\s*(?:#{1,6}\s|>|```|~~~)/.test(lines[i])
+        ) {
+          items[items.length - 1] +=
+            '<br>' + this._renderMarkdownInline(cont[2].trim());
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      const indent = m[1].length;
+      if (indent < baseIndent) break;
+      if (indent > baseIndent) {
+        // Nested list — fold it into the item just opened.
+        const nested = this._renderMarkdownList(lines, i, depth + 1);
+        i = this._lastListIndex;
+        if (items.length) items[items.length - 1] += nested;
+        else items.push(nested);
+        continue;
+      }
+      if (/\d/.test(m[2]) !== ordered) break;
+      items.push(this._renderMarkdownInline(m[3].trim()));
+      i += 1;
+    }
+
+    this._lastListIndex = i;
+    const tag = ordered ? 'ol' : 'ul';
+    const startNum = ordered ? parseInt(first[2], 10) : 1;
+    const startAttr =
+      ordered && Number.isFinite(startNum) && startNum !== 1
+        ? ` start="${startNum}"`
+        : '';
+    return (
+      '<' +
+      tag +
+      startAttr +
+      '>' +
+      items.map((it) => '<li>' + it + '</li>').join('') +
+      '</' +
+      tag +
+      '>'
+    );
+  }
+
+  /** Return only text that is outside complete HTML elements. */
+  static _textOutsideHtmlElements(text) {
+    // Blank comments, keeping their line breaks. Only text up to the last
+    // `-->` can hold a closed comment, so an unclosed `<!--` after it is
+    // never rescanned to the end.
+    const raw = String(text ?? '');
+    const lastClose = raw.lastIndexOf('-->');
+    const source =
+      lastClose === -1
+        ? raw
+        : raw
+            .slice(0, lastClose + 3)
+            .replace(/<!--[\s\S]*?-->/g, (comment) =>
+              comment.replace(/[^\n]/g, '')
+            ) + raw.slice(lastClose + 3);
+    const voidTags = new Set([
+      'area',
+      'base',
+      'br',
+      'col',
+      'embed',
+      'hr',
+      'img',
+      'input',
+      'link',
+      'meta',
+      'param',
+      'source',
+      'track',
+      'wbr',
+    ]);
+    // Open elements, plus each name's stack positions, so a closing tag
+    // finds its opener without searching the whole stack.
+    const stack = [];
+    const positions = new Map();
+    const popTo = (length) => {
+      while (stack.length > length) positions.get(stack.pop()).pop();
+    };
+    let outside = '';
+    let cursor = 0;
+    // Comments are blanked above, so only tags come back here.
+    for (const tag of this._scanHtmlTags(source, { wordBoundary: true })) {
+      if (tag.comment) continue;
+      const between = source.slice(cursor, tag.index);
+      outside += stack.length ? between.replace(/[^\n]/g, '') : between;
+      const name = tag.name.toLowerCase();
+      if (tag.slash) {
+        const open = positions.get(name);
+        if (open?.length) popTo(open.at(-1));
+      } else if (!voidTags.has(name) && !/\/\s*$/.test(tag.rest)) {
+        if (!positions.has(name)) positions.set(name, []);
+        positions.get(name).push(stack.length);
+        stack.push(name);
+      }
+      cursor = tag.end;
+    }
+    const tail = source.slice(cursor);
+    outside += stack.length ? tail.replace(/[^\n]/g, '') : tail;
+    return outside;
+  }
+
+  /**
+   * True for stored Foundry HTML, not for Markdown that happens to contain
+   * angle brackets or an inline tag. `<https://example.com>` is a CommonMark
+   * autolink, and `# Title` plus a `<span>` is still Markdown — both must go
+   * through the renderer. The old `startsWith('<')` heuristic treated any
+   * angle bracket as HTML, skipped rendering, and let cleanHTML drop it.
+   * @param {string} text
+   * @returns {boolean}
+   */
+  static looksLikeStoredHtml(text) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return false;
+    const decoded = raw
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'");
+    const withoutAutolinks = decoded
+      .replace(/<https?:\/\/[^<>\s]+>/gi, ' ')
+      .replace(/<mailto:[^<>\s]+>/gi, ' ')
+      .replace(/<[^\s<>]+@[^\s<>]+>/g, ' ');
+    const outsideHtmlElements = this._textOutsideHtmlElements(withoutAutolinks);
+    const hasMarkdownBlock = outsideHtmlElements
+      .split('\n')
+      .some((line) =>
+        /^\s*(?:#{1,6}\s|>|(?:[-*+]|\d+[.)])\s+|[`~]{3,}|(?:[-*_]\s*){3,}\s*$)/.test(
+          line
+        )
+      );
+    if (hasMarkdownBlock) return false;
+    // A pipe table is Markdown too, even after a leading inline tag.
+    if (this._hasMarkdownTableDelimiter(outsideHtmlElements)) return false;
+    const startsWithHtmlTag =
+      /^\s*<\/?(?:p|div|span|br|hr|h[1-6]|ul|ol|li|pre|code|blockquote|strong|em|a|img|table|thead|tbody|tr|td|th|section|article|header|footer|main|aside|figure|figcaption)(?=[\s/>])/i.test(
+        withoutAutolinks
+      );
+    // Complete HTML elements (including pre/code contents) were removed before
+    // checking for Markdown blocks, so a leading inline tag cannot conceal a
+    // later heading, list, quote, rule, or fence.
+    if (startsWithHtmlTag) return true;
+    // Markdown with an incidental inline tag (`# Title` plus a <span>) must
+    // still go through the renderer. A document that doesn't open with an
+    // HTML tag is never treated as stored HTML, so it falls through here.
+    return false;
+  }
+
   static markdownToStoredHtml(markdown) {
     const md = String(markdown ?? '');
     try {
-      const trimmed = md.trim();
-      const isProbablyHtml =
-        !!trimmed &&
-        ((trimmed.startsWith('<') && trimmed.includes('>')) ||
-          /<\/?[a-z][\s\S]*>/i.test(trimmed) ||
-          /&(?:lt|gt|amp|quot|#39);/i.test(trimmed));
-
-      if (isProbablyHtml) {
+      if (this.looksLikeStoredHtml(md)) {
         return foundry?.utils?.TextEditor?.cleanHTML
           ? foundry.utils.TextEditor.cleanHTML(md)
           : md;
@@ -552,23 +1811,11 @@ export class Utils {
         });
         rawHtml = mdIt.render(md);
       } else {
-        // Minimal fallback: escape first, then apply lightweight markdown formatting
-        // so generated tags are not re-escaped into visible literal text.
-        const renderInline = (text) =>
-          foundry.utils
-            .escapeHTML(String(text ?? ''))
-            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-            .replace(/_(.+?)_/g, '<em>$1</em>')
-            .replace(/`(.+?)`/g, '<code>$1</code>')
-            .replace(/\n/g, '<br>');
-
-        rawHtml = md
-          .replace(/\r\n/g, '\n')
-          .split(/\n{2,}/)
-          .map((p) => p.trim())
-          .filter(Boolean)
-          .map((p) => `<p>${renderInline(p)}</p>`)
-          .join('');
+        // Minimal fallback for worlds where no markdown-it global exists. It has
+        // to cover block syntax, not just paragraphs: Archivist journals use
+        // headings and bullet lists, and a paragraph-only renderer emitted
+        // those as literal '# ' and '- ' text.
+        rawHtml = this._renderMarkdownFallback(md);
       }
       return foundry?.utils?.TextEditor?.cleanHTML
         ? foundry.utils.TextEditor.cleanHTML(rawHtml)
@@ -686,13 +1933,14 @@ export class Utils {
         descriptionLength: String(description || '').length,
       });
     } catch (_) {}
-    return {
+    // readActorDescription already converted it to Markdown.
+    return this.markMarkdownPayload({
       character_name: actor.name,
       player_name: actor?.system?.details?.player || '',
       description,
       type: isPC ? 'PC' : 'NPC',
       campaign_id: worldId,
-    };
+    });
   }
 
   /**
@@ -706,13 +1954,13 @@ export class Utils {
     const text = this._extractJournalText(journal);
     // Strip leading image since we set it as a separate property
     const cleanedText = this.stripLeadingImage(text);
-    return {
+    return this.markMarkdownPayload({
       name: journal.name,
       // Journal pages store HTML — convert to Markdown for API
       description: this.toMarkdownIfHtml(cleanedText),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   }
 
   /**
@@ -726,12 +1974,12 @@ export class Utils {
     const text = this._extractJournalText(journal);
     // Strip leading image since we set it as a separate property
     const cleanedText = this.stripLeadingImage(text);
-    return {
+    return this.markMarkdownPayload({
       name: journal.name,
       description: this.toMarkdownIfHtml(cleanedText),
       ...(image ? { image } : {}),
       campaign_id: worldId,
-    };
+    });
   }
 
   /**
@@ -776,22 +2024,7 @@ export class Utils {
     // v10+ API: JournalEntryPage documents under journal.pages
     const pagesCollection = journal.pages;
     const safeContent = String(content ?? '');
-    // Heuristic: detect if provided content is HTML (vs. Markdown/plain)
-    const isProbablyHtml = (() => {
-      const t = safeContent.trim();
-      if (!t) return false;
-      // Common HTML markers or tags
-      if (t.startsWith('<') && t.includes('>')) return true;
-      if (
-        t.includes('</') ||
-        t.includes('<br') ||
-        t.includes('<p') ||
-        t.includes('<h1') ||
-        t.includes('&lt;')
-      )
-        return true;
-      return false;
-    })();
+    const isProbablyHtml = this.looksLikeStoredHtml(safeContent);
 
     console.log(`[Utils] ensureJournalTextPage:`, {
       journalId: journal?.id,
@@ -1011,6 +2244,24 @@ export class Utils {
     }
     return '';
   }
+  /**
+   * Convert a page's extracted text to Markdown for Archivist. A Markdown
+   * page (`text.format === 2`) already holds Markdown from `extractPageHtml`,
+   * so it is returned as-is: parsing it as HTML would decode character
+   * references (`&#xa0;`) and read `x<y | y>z` across table cells as a tag.
+   * @param {object} page
+   * @param {string} [text] text taken from the page (default: extracted)
+   * @returns {string}
+   */
+  static toMarkdownForPage(page, text = this.extractPageHtml(page)) {
+    const value = String(text ?? '');
+    const isMarkdown =
+      page?.type === 'text' &&
+      Number(page?.text?.format ?? 0) === 2 &&
+      typeof page?.text?.markdown === 'string';
+    if (!isMarkdown) return this.toMarkdownIfHtml(value);
+    return value.replace(/\r\n/g, '\n').trim();
+  }
 
   /**
    * Validate API key format
@@ -1171,6 +2422,94 @@ export class Utils {
   }
 
   /** Create a custom sheet JournalEntry for an imported Archivist entity */
+  /**
+   * Find the JournalEntry that represents a given Archivist record, if any.
+   * @param {string} archivistId
+   * @returns {JournalEntry|null}
+   */
+  static findJournalByArchivistId(archivistId) {
+    const wanted = String(archivistId || '');
+    if (!wanted) return null;
+    try {
+      for (const j of game.journal?.contents || []) {
+        const flags = j.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
+        if (String(flags.archivistId || '') === wanted) return j;
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return null;
+  }
+
+  /** Find a legacy JournalEntryPage representation of an Archivist record. */
+  static findJournalPageByArchivistId(archivistId) {
+    const wanted = String(archivistId || '');
+    if (!wanted) return null;
+    try {
+      for (const journal of game.journal?.contents || []) {
+        for (const page of journal.pages?.contents || []) {
+          if (String(this.getPageArchivistMeta(page).id || '') === wanted) {
+            return page;
+          }
+        }
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return null;
+  }
+
+  /**
+   * True if this journal or any of its pages represents the Archivist record.
+   * Legacy location/faction imports lived as JournalEntryPages; a standalone
+   * sheet delete must not treat those pages as absent.
+   * @param {JournalEntry} journal
+   * @param {string} archivistId
+   * @returns {boolean}
+   */
+  static journalReferencesArchivistId(journal, archivistId) {
+    const wanted = String(archivistId || '');
+    if (!wanted || !journal) return false;
+    try {
+      const flags = journal.getFlag?.(CONFIG.MODULE_ID, 'archivist') || {};
+      if (String(flags.archivistId || '') === wanted) return true;
+      for (const page of journal.pages?.contents || []) {
+        if (String(this.getPageArchivistMeta(page).id || '') === wanted)
+          return true;
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return false;
+  }
+
+  /**
+   * True if any Actor, Item, or Scene carries this Archivist record's id.
+   * World Setup gives a core document the same `archivistId` flag as its
+   * companion journal when it creates or maps that Actor/Item/Scene. A
+   * survivor check that only scans game.journal misses those linked core
+   * documents and can offer to permanently delete an Archivist record that
+   * a core document — and realtime updates — still depend on.
+   * @param {string} archivistId
+   * @returns {boolean}
+   */
+  static coreDocumentReferencesArchivistId(archivistId) {
+    const wanted = String(archivistId || '');
+    if (!wanted) return false;
+    try {
+      const collections = [game.actors, game.items, game.scenes];
+      for (const collection of collections) {
+        for (const doc of collection?.contents || []) {
+          const id = doc?.getFlag?.(CONFIG.MODULE_ID, 'archivistId');
+          if (String(id || '') === wanted) return true;
+        }
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return false;
+  }
+
   static async createCustomJournalForImport({
     name,
     html = '',
@@ -1215,6 +2554,78 @@ export class Utils {
       });
 
       const targetFolderId = folderId || folder?.id || null;
+
+      // An Archivist id identifies exactly one sheet. Re-running World Setup
+      // used to create a second JournalEntry for every record it had already
+      // imported, and because both copies carried the same archivistId,
+      // deleting either duplicate cascaded a delete of the shared Archivist
+      // record. Adopt the existing sheet instead of creating a rival.
+      const existing = archivistId
+        ? this.findJournalByArchivistId(archivistId)
+        : null;
+      if (existing) {
+        console.log('[Archivist Sync] Reusing existing journal for import:', {
+          journalId: existing.id,
+          archivistId,
+          sheetType: normalizedType,
+        });
+        const updates = {};
+        if (name && existing.name !== name) updates.name = name;
+        // `imageUrl === undefined` means the caller omitted it. null/'' means
+        // Archivist has no image and a reused sheet must drop the stale one.
+        if (imageUrl !== undefined) {
+          const nextImg = imageUrl || null;
+          if (nextImg && existing.img !== nextImg) updates.img = nextImg;
+          if (!nextImg && existing.img) updates.img = null;
+        }
+        if (typeof sort === 'number' && existing.sort !== sort) updates.sort = sort;
+        if (targetFolderId && (existing.folder?.id || null) !== targetFolderId) {
+          updates.folder = targetFolderId;
+        }
+        if (sheetClass) {
+          const core = existing.flags?.core || {};
+          if (core.sheetClass !== sheetClass || core.sheet !== sheetClass) {
+            updates['flags.core.sheetClass'] = sheetClass;
+            updates['flags.core.sheet'] = sheetClass;
+          }
+        }
+        if (Object.keys(updates).length) {
+          await existing.update(updates, { render: false });
+        }
+        await this.ensureJournalTextPage(existing, html);
+        const priorFlags = existing.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
+        await existing.setFlag(CONFIG.MODULE_ID, 'archivist', {
+          ...priorFlags,
+          sheetType: normalizedType,
+          archivistId,
+          archivistWorldId: worldId || priorFlags.archivistWorldId || null,
+          image:
+            imageUrl !== undefined ? imageUrl || null : priorFlags.image || null,
+        });
+        return existing;
+      }
+
+      // A legacy location/faction page already represents this record. Avoid
+      // creating a duplicate, and do not repurpose its shared parent journal.
+      const legacyPage = archivistId
+        ? this.findJournalPageByArchivistId(archivistId)
+        : null;
+      const migrateLegacyPage =
+        legacyPage && ['location', 'faction'].includes(normalizedType);
+      if (legacyPage && !migrateLegacyPage) {
+        console.log(
+          '[Archivist Sync] Skipping standalone import; legacy journal page already represents record:',
+          { pageId: legacyPage.id, archivistId, sheetType: normalizedType }
+        );
+        return null;
+      }
+      if (migrateLegacyPage) {
+        console.log(
+          '[Archivist Sync] Migrating legacy journal page to standalone sheet:',
+          { pageId: legacyPage.id, archivistId, sheetType: normalizedType }
+        );
+      }
+
       const createData = {
         name,
         folder: targetFolderId,
@@ -1251,6 +2662,22 @@ export class Utils {
         },
         foundryRefs: { actors: [], items: [], scenes: [], journals: [] },
       });
+
+      if (migrateLegacyPage) {
+        try {
+          // Clear the remote identity before deletion so realtime hooks do not
+          // interpret this local representation migration as an Archivist delete.
+          await legacyPage.unsetFlag(CONFIG.MODULE_ID, 'archivistId');
+          await legacyPage.unsetFlag(CONFIG.MODULE_ID, 'archivistType');
+          await legacyPage.unsetFlag(CONFIG.MODULE_ID, 'archivistWorldId');
+          await legacyPage.delete();
+        } catch (migrationError) {
+          console.warn(
+            '[Archivist Sync] Standalone sheet created, but legacy page cleanup failed:',
+            migrationError
+          );
+        }
+      }
 
       console.log(
         `[Archivist Sync] Journal finalized with flags, final location:`,
