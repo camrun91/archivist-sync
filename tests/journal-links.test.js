@@ -249,3 +249,26 @@ test('resolved document names are escaped as Markdown text', (t) => {
     '| A \\| B | Second |\n| --- | --- |\n\n\\# Notes'
   );
 });
+
+test(
+  'code in the incoming passage still counts toward a label occurrence',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const page = {
+      type: 'text',
+      text: {
+        content: '<p>Bob and @UUID[Actor.a]{Bob} greeted Bob.</p>',
+        format: 1,
+      },
+    };
+    const restored = restoreJournalLinks(
+      page,
+      '<p><code>Bob</code> and Bob greeted Bob.</p>'
+    );
+    assert.equal(
+      restored,
+      '<p><code>Bob</code> and @UUID[Actor.a]{Bob} greeted Bob.</p>'
+    );
+  }
+);

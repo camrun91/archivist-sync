@@ -253,22 +253,32 @@ function readLocalPassage(nodes, included, page) {
 }
 
 // Put each link back on the same occurrence of its label in the incoming
-// block. A label split across formatting can't be found and stays text.
-function spliceLinks(nodes, links) {
+// passage. Occurrences are counted across all of the passage's text, code and
+// anchors included, as on the local side; a label that lands in code or an
+// anchor, or is split across formatting, stays text.
+function spliceLinks(nodes, editable, links) {
   // Later occurrences first, so earlier offsets stay valid.
   for (const { label, token, index } of [...links].reverse()) {
-    let remaining = index;
+    const text = nodes.map((node) => node.data).join('');
+    let at = text.indexOf(label);
+    for (let n = 0; at !== -1 && n < index; n += 1) {
+      at = text.indexOf(label, at + label.length);
+    }
+    if (at === -1) continue;
+    let offset = 0;
     for (const node of nodes) {
-      let at = node.data.indexOf(label);
-      while (at !== -1 && remaining > 0) {
-        remaining -= 1;
-        at = node.data.indexOf(label, at + label.length);
-      }
-      if (at !== -1) {
-        node.data =
-          node.data.slice(0, at) + token + node.data.slice(at + label.length);
+      const end = offset + node.data.length;
+      if (at < end) {
+        if (editable.has(node) && at + label.length <= end) {
+          const local = at - offset;
+          node.data =
+            node.data.slice(0, local) +
+            token +
+            node.data.slice(local + label.length);
+        }
         break;
       }
+      offset = end;
     }
   }
 }
@@ -294,11 +304,10 @@ export function restoreJournalLinks(page, incomingHtml) {
   for (const nodes of journalPassages(incoming)) {
     const key = passageKey(nodes.map((node) => node.data).join(''));
     if (!sources.get(key)) continue;
-    const editable = nodes.filter((node) => incomingIncluded.has(node));
-    targets.set(key, targets.has(key) ? null : editable);
+    targets.set(key, targets.has(key) ? null : nodes);
   }
   for (const [key, nodes] of targets) {
-    if (nodes) spliceLinks(nodes, sources.get(key));
+    if (nodes) spliceLinks(nodes, incomingIncluded, sources.get(key));
   }
   return template.innerHTML;
 }
