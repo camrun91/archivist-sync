@@ -293,3 +293,25 @@ test(
     );
   }
 );
+
+test(
+  'resolved names in HTML table cells are escaped once',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const names = { 'Scene.a': 'A | B', 'Scene.b': 'C\\|D' };
+    foundry.utils.fromUuidSync = (uuid) => ({ name: names[uuid] });
+    t.after(() => delete foundry.utils.fromUuidSync);
+    const content =
+      '<table><thead><tr><th>Scene</th><th>Note</th></tr></thead>' +
+      '<tbody><tr><td>@UUID[Scene.a]</td><td>@UUID[Scene.b]</td></tr></tbody></table>';
+    const page = { type: 'text', text: { content, format: 1 } };
+    const markdown = journalPageToMarkdown(page);
+    const html = Utils.markdownToStoredHtml(markdown);
+    const cells = [...new JSDOM(html).window.document.querySelectorAll('td')];
+    assert.deepEqual(
+      cells.map((cell) => cell.textContent),
+      ['A | B', 'C\\|D']
+    );
+  }
+);

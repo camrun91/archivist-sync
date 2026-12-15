@@ -18,18 +18,30 @@ function linkLabel(uuid, label, page) {
 
 // A resolved document name is plain text: escape Markdown syntax in it, so a
 // name like "A | B" or "# Notes" can't split a table cell or start a heading.
-function escapeMarkdownText(text) {
+// In an HTML table cell, the table serializer (`Utils._markdownTableFromCells`)
+// escapes each pipe and the backslash run before it, so those are left to it.
+function escapeMarkdownText(text, { tableCell = false } = {}) {
+  const escape = (part) =>
+    part
+      .replace(/[\\`*_[\]{}<>#|~!]/g, '\\$&')
+      .replace(/^(\s*)([-+=])/, '$1\\$2')
+      .replace(/^(\s*\d+)([.)])/, '$1\\$2');
+  if (!tableCell) return escape(text);
   return text
-    .replace(/[\\`*_[\]{}<>#|~!]/g, '\\$&')
-    .replace(/^(\s*)([-+=])/, '$1\\$2')
-    .replace(/^(\s*\d+)([.)])/, '$1\\$2');
+    .split(/(\\*\|)/)
+    .map((part, i) => (i % 2 ? part : escape(part)))
+    .join('');
 }
 
-function labelsForJournalText(text, page, { markdown = false } = {}) {
+function labelsForJournalText(
+  text,
+  page,
+  { markdown = false, tableCell = false } = {}
+) {
   return text.replace(UUID_LINK, (_token, uuid, label) => {
     if (label) return label;
     const name = linkLabel(uuid, label, page);
-    return markdown ? escapeMarkdownText(name) : name;
+    return markdown ? escapeMarkdownText(name, { tableCell }) : name;
   });
 }
 
@@ -155,7 +167,10 @@ export function journalHtmlForSync(html, page, { markdown = false } = {}) {
   if (!hasDocumentLinks(html)) return html;
   const template = journalFragment(journalLinkTokens(html));
   for (const node of journalTextNodes(template.content)) {
-    node.data = labelsForJournalText(node.data, page, { markdown });
+    node.data = labelsForJournalText(node.data, page, {
+      markdown,
+      tableCell: markdown && !!node.parentElement?.closest('td, th'),
+    });
   }
   return template.innerHTML;
 }
