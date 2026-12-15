@@ -283,13 +283,15 @@ test(
     const page = {
       type: 'text',
       text: {
-        content: '<p>@UUID[Scene.a]</p><p>See @UUID[Scene.a]{the map}.</p>',
+        content:
+          '<p>@UUID[Scene.a]</p><p>See @UUID[Scene.a]{the map}.</p>' +
+          '<p>@UUID[Scene.a]{# Old *map*}</p>',
         format: 1,
       },
     };
     assert.equal(
       journalPageToMarkdown(page),
-      '\\# Notes \\*draft\\*\n\nSee the map.'
+      '\\# Notes \\*draft\\*\n\nSee the map.\n\n\\# Old \\*map\\*'
     );
   }
 );

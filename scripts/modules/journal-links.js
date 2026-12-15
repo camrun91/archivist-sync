@@ -33,15 +33,18 @@ function escapeMarkdownText(text, { tableCell = false } = {}) {
     .join('');
 }
 
+// escape: 'none' keeps labels as written; 'names' escapes resolved document
+// names only, for Markdown journals whose {labels} are already Markdown
+// source; 'all' escapes {labels} too, for HTML text converted to Markdown.
 function labelsForJournalText(
   text,
   page,
-  { markdown = false, tableCell = false } = {}
+  { escape = 'none', tableCell = false } = {}
 ) {
   return text.replace(UUID_LINK, (_token, uuid, label) => {
-    if (label) return label;
-    const name = linkLabel(uuid, label, page);
-    return markdown ? escapeMarkdownText(name, { tableCell }) : name;
+    const text = linkLabel(uuid, label, page);
+    const literal = escape === 'all' || (escape === 'names' && !label);
+    return literal ? escapeMarkdownText(text, { tableCell }) : text;
   });
 }
 
@@ -67,7 +70,7 @@ function labelsForMarkdown(text, page) {
   const out = [];
   let prose = '';
   const labelsForMarkdownProse = (chunk) =>
-    labelsForJournalText(chunk, page, { markdown: true });
+    labelsForJournalText(chunk, page, { escape: 'names' });
   const flush = () => {
     let i = 0;
     for (const span of Utils._markdownCodeSpans(prose)) {
@@ -168,7 +171,7 @@ export function journalHtmlForSync(html, page, { markdown = false } = {}) {
   const template = journalFragment(journalLinkTokens(html));
   for (const node of journalTextNodes(template.content)) {
     node.data = labelsForJournalText(node.data, page, {
-      markdown,
+      escape: markdown ? 'all' : 'none',
       tableCell: markdown && !!node.parentElement?.closest('td, th'),
     });
   }
