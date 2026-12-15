@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
+
+// jsdom is optional: the DOM round-trip tests run where it resolves.
+let JSDOM = null;
+try {
+  ({ JSDOM } = createRequire(import.meta.url)('jsdom'));
+} catch (_) {
+  /* not installed */
+}
+const domSkip = !JSDOM && 'jsdom is not installed';
 
 globalThis.foundry = {
   applications: {
@@ -10,16 +20,24 @@ globalThis.foundry = {
       HandlebarsApplicationMixin: (Base) => Base,
     },
   },
-  utils: {},
+  utils: {
+    escapeHTML: (text) =>
+      text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;'),
+  },
 };
 globalThis.game = { user: { isGM: true } };
+globalThis.window ??= {};
 
 const { JournalPageSheetV2 } = await import(
   '../scripts/modules/sheets/page-sheet-v2.js'
 );
-const { journalPageToMarkdown } = await import(
+const { journalPageToMarkdown, restoreJournalLinks } = await import(
   '../scripts/modules/journal-links.js'
 );
+const { Utils } = await import('../scripts/modules/utils.js');
 
 const scene = '@UUID[Scene.AbCd1234EfGh5678]{Unwelcome Party}';
 
@@ -98,3 +116,107 @@ test('unlabeled links resolve relative to the journal page without sending a UUI
     'Encounter notes\nFoundry document'
   );
 });
+
+test('literal UUID examples in Markdown code are synced as written', () => {
+  const markdown = [
+    `Run ${scene} or \`${scene}\`.`,
+    '',
+    '```',
+    scene,
+    '```',
+    '',
+    `    ${scene}`,
+    '',
+    `- ${scene}`,
+    `    - ${scene}`,
+  ].join('\n');
+  const page = { type: 'text', text: { format: 2, markdown } };
+  assert.equal(
+    journalPageToMarkdown(page),
+    [
+      `Run Unwelcome Party or \`${scene}\`.`,
+      '',
+      '```',
+      scene,
+      '```',
+      '',
+      `    ${scene}`,
+      '',
+      '- Unwelcome Party',
+      '    - Unwelcome Party',
+    ].join('\n')
+  );
+});
+
+function withDom(t) {
+  const { window } = new JSDOM('');
+  globalThis.document = window.document;
+  t.after(() => delete globalThis.document);
+}
+
+// Send a local page to Archivist and bring the text back, as a sync does.
+function roundTrip(content, edit = (md) => md) {
+  const page = { type: 'text', text: { content, format: 1 } };
+  const markdown = edit(journalPageToMarkdown(page));
+  return restoreJournalLinks(page, Utils.markdownToStoredHtml(markdown));
+}
+
+test(
+  'links survive a round trip through inline formatting',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<p>Meet @UUID[Actor.a]{Bob} at the <strong>inn</strong>.</p>'
+    );
+    assert.match(restored, /Meet @UUID\[Actor\.a\]\{Bob\} at the inn\./);
+  }
+);
+
+test(
+  'links survive a round trip through a list item',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<ul><li><p>Meet @UUID[Actor.a]{Bob}</p></li><li>Pay the toll</li></ul>'
+    );
+    assert.match(restored, /Meet @UUID\[Actor\.a\]\{Bob\}/);
+  }
+);
+
+test(
+  'a link returns to the same occurrence of a repeated label',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip('<p>Bob thanked @UUID[Actor.a]{Bob} twice.</p>');
+    assert.match(restored, /Bob thanked @UUID\[Actor\.a\]\{Bob\} twice\./);
+  }
+);
+
+test(
+  'an edited passage follows Archivist and keeps unchanged links',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<p>Meet @UUID[Actor.a]{Bob}.</p><p>Find @UUID[Item.b]{the key}.</p>',
+      (md) => md.replace('Meet Bob.', 'Meet Bob tomorrow.')
+    );
+    assert.ok(!restored.includes('Actor.a'));
+    assert.match(restored, /Find @UUID\[Item\.b\]\{the key\}\./);
+  }
+);
+
+test(
+  'passages that appear twice are left as Archivist sent them',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<p>Meet @UUID[Actor.a]{Bob}.</p><p>Meet Bob.</p>'
+    );
+    assert.ok(!restored.includes('@UUID'));
+  }
+);
