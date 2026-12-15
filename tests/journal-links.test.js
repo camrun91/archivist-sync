@@ -220,3 +220,32 @@ test(
     assert.ok(!restored.includes('@UUID'));
   }
 );
+
+test(
+  'a parent list item keeps its link beside a nested list',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<ul><li>Meet @UUID[Actor.a]{Bob}<ul><li>Bring coins</li></ul></li></ul>'
+    );
+    assert.match(restored, /• Meet @UUID\[Actor\.a\]\{Bob\}<br>• Bring coins/);
+  }
+);
+
+test('resolved document names are escaped as Markdown text', (t) => {
+  const page = {
+    type: 'text',
+    text: {
+      format: 2,
+      markdown: '| @UUID[Scene.a] | Second |\n| --- | --- |\n\n@UUID[Scene.b]',
+    },
+  };
+  const names = { 'Scene.a': 'A | B', 'Scene.b': '# Notes' };
+  foundry.utils.fromUuidSync = (uuid) => ({ name: names[uuid] });
+  t.after(() => delete foundry.utils.fromUuidSync);
+  assert.equal(
+    journalPageToMarkdown(page),
+    '| A \\| B | Second |\n| --- | --- |\n\n\\# Notes'
+  );
+});

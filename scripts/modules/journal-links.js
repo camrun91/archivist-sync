@@ -16,10 +16,21 @@ function linkLabel(uuid, label, page) {
   }
 }
 
-function labelsForJournalText(text, page) {
-  return text.replace(UUID_LINK, (_token, uuid, label) =>
-    linkLabel(uuid, label, page)
-  );
+// A resolved document name is plain text: escape Markdown syntax in it, so a
+// name like "A | B" or "# Notes" can't split a table cell or start a heading.
+function escapeMarkdownText(text) {
+  return text
+    .replace(/[\\`*_[\]{}<>#|~!]/g, '\\$&')
+    .replace(/^(\s*)([-+=])/, '$1\\$2')
+    .replace(/^(\s*\d+)([.)])/, '$1\\$2');
+}
+
+function labelsForJournalText(text, page, { markdown = false } = {}) {
+  return text.replace(UUID_LINK, (_token, uuid, label) => {
+    if (label) return label;
+    const name = linkLabel(uuid, label, page);
+    return markdown ? escapeMarkdownText(name) : name;
+  });
 }
 
 // Leading columns, a tab advancing to the next multiple of 4, as the
@@ -43,14 +54,16 @@ function labelsForMarkdown(text, page) {
   const lines = text.split(/(?<=\n)/);
   const out = [];
   let prose = '';
+  const labelsForMarkdownProse = (chunk) =>
+    labelsForJournalText(chunk, page, { markdown: true });
   const flush = () => {
     let i = 0;
     for (const span of Utils._markdownCodeSpans(prose)) {
-      out.push(labelsForJournalText(prose.slice(i, span.openIdx), page));
+      out.push(labelsForMarkdownProse(prose.slice(i, span.openIdx)));
       out.push(prose.slice(span.openIdx, span.closeEnd));
       i = span.closeEnd;
     }
-    out.push(labelsForJournalText(prose.slice(i), page));
+    out.push(labelsForMarkdownProse(prose.slice(i)));
     prose = '';
   };
 
@@ -165,12 +178,34 @@ export function journalPageHtml(page) {
     : stored;
 }
 
-// Innermost block elements: a list item wrapping a paragraph is matched by
-// its paragraph.
-function leafBlocks(root) {
-  return [...root.querySelectorAll(BLOCKS)].filter(
-    (el) => !el.querySelector(BLOCKS) && !el.parentElement?.closest('pre, code')
-  );
+// Split a fragment into passages: runs of text that share their nearest
+// block and aren't separated by a line break or a nested block. A parent
+// list item's own text is its own passage, apart from its nested list, and a
+// "• a<br>• b" paragraph from Archivist splits into one passage per line.
+function journalPassages(root) {
+  const passages = [];
+  const visit = (parent) => {
+    let current = [];
+    const close = () => {
+      if (current.length) passages.push(current);
+      current = [];
+    };
+    const walk = (node) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) current.push(child);
+        else if (child.nodeType !== 1) continue;
+        else if (child.matches('br')) close();
+        else if (child.matches(BLOCKS)) {
+          close();
+          visit(child);
+        } else walk(child);
+      }
+    };
+    walk(parent);
+    close();
+  };
+  visit(root);
+  return passages;
 }
 
 // Compare passages the way they read after a trip through Archivist, which
@@ -190,14 +225,12 @@ function countOccurrences(text, label) {
   return count;
 }
 
-// Read a local block: its text as it syncs to Archivist, and each link with
+// Read a local passage: its text as it syncs to Archivist, and each link with
 // which occurrence of its label in that text it is.
-function readLocalBlock(block, page) {
+function readLocalPassage(nodes, included, page) {
   const links = [];
   let plain = '';
-  const included = new Set(journalTextNodes(block));
-  const walker = block.ownerDocument.createTreeWalker(block, 4);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  for (const node of nodes) {
     if (!included.has(node)) {
       plain += node.data;
       continue;
@@ -221,8 +254,7 @@ function readLocalBlock(block, page) {
 
 // Put each link back on the same occurrence of its label in the incoming
 // block. A label split across formatting can't be found and stays text.
-function spliceLinks(block, links) {
-  const nodes = [...journalTextNodes(block)];
+function spliceLinks(nodes, links) {
   // Later occurrences first, so earlier offsets stay valid.
   for (const { label, token, index } of [...links].reverse()) {
     let remaining = index;
@@ -248,20 +280,25 @@ export function restoreJournalLinks(page, incomingHtml) {
   if (!hasDocumentLinks(localHtml) || !incomingHtml) return incomingHtml;
   const local = journalFragment(journalLinkTokens(localHtml)).content;
   local.normalize();
+  const localIncluded = new Set(journalTextNodes(local));
   const sources = new Map();
-  for (const block of leafBlocks(local)) {
-    const { key, links } = readLocalBlock(block, page);
+  for (const nodes of journalPassages(local)) {
+    const { key, links } = readLocalPassage(nodes, localIncluded, page);
     sources.set(key, sources.has(key) || !links.length ? null : links);
   }
 
   const template = journalFragment(incomingHtml);
+  const incoming = template.content;
+  const incomingIncluded = new Set(journalTextNodes(incoming));
   const targets = new Map();
-  for (const block of leafBlocks(template.content)) {
-    const key = passageKey(block.textContent);
-    if (sources.get(key)) targets.set(key, targets.has(key) ? null : block);
+  for (const nodes of journalPassages(incoming)) {
+    const key = passageKey(nodes.map((node) => node.data).join(''));
+    if (!sources.get(key)) continue;
+    const editable = nodes.filter((node) => incomingIncluded.has(node));
+    targets.set(key, targets.has(key) ? null : editable);
   }
-  for (const [key, block] of targets) {
-    if (block) spliceLinks(block, sources.get(key));
+  for (const [key, nodes] of targets) {
+    if (nodes) spliceLinks(nodes, sources.get(key));
   }
   return template.innerHTML;
 }
