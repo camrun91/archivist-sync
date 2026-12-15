@@ -225,13 +225,14 @@ export class ArchivistApiService {
    * Internal fetch helper
    * @param {string} apiKey
    * @param {string} path - path starting with '/'
-   * @param {RequestInit & { rawResponse?: boolean, maxRetries?: number }} options
+   * @param {RequestInit} options
    * @returns {Promise<any>}
    */
-  async _request(apiKey, path, { rawResponse = false, maxRetries = 10, ...options } = {}) {
+  async _request(apiKey, path, options = {}) {
     const headers = this._createHeaders(apiKey, options);
     const url = `${this.baseUrl}${path}`;
     let attempt = 0;
+    const maxRetries = 10;
 
     // Simple client-side throttle for write-heavy operations
     const method = String(options?.method || 'GET').toUpperCase();
@@ -299,9 +300,7 @@ export class ArchivistApiService {
 
         // Handle successful responses (non-429)
         if (response.status !== 429) {
-          return rawResponse && response.ok
-            ? response
-            : this._handleResponse(response);
+          return this._handleResponse(response);
         }
 
         // 429 handling with exponential backoff and jitter; respect Retry-After
@@ -914,54 +913,6 @@ export class ArchivistApiService {
         message: error.message || 'Failed to list locations',
       };
     }
-  }
-
-  /** List the maps available to this key for the selected campaign. */
-  async listMaps(apiKey, campaignId) {
-    const signal = AbortSignal.timeout(30_000);
-    const query = new URLSearchParams({ campaign_id: campaignId, size: '100' });
-    const maps = new Map();
-    for (let page = 1; ; page++) {
-      query.set('page', String(page));
-      const result = await this._request(apiKey, `/maps?${query}`, {
-        signal,
-        redirect: 'error',
-      });
-      if (!Array.isArray(result.data)) throw new Error('Invalid map list.');
-      for (const map of result.data) {
-        if (map.id && map.campaign_id === campaignId) maps.set(map.id, map);
-      }
-      if (page >= result.pages || result.data.length < 100) break;
-    }
-    return [...maps.values()];
-  }
-
-  async listMapPerspectives(apiKey, campaignId) {
-    const query = new URLSearchParams({ campaign_id: campaignId });
-    const result = await this._request(apiKey, `/maps/perspectives?${query}`, {
-      signal: AbortSignal.timeout(8_000),
-      redirect: 'error',
-      maxRetries: 0,
-    });
-    return Array.isArray(result?.players) ? result.players : [];
-  }
-
-  /** Download the selected rendition with the same API key as map metadata. */
-  async fetchMapImage(apiKey, mapId, options) {
-    const query = new URLSearchParams(options);
-    const response = await this._request(
-      apiKey,
-      `/maps/${encodeURIComponent(mapId)}/image?${query}`,
-      {
-        signal: AbortSignal.timeout(60_000),
-        redirect: 'error',
-        rawResponse: true,
-      }
-    );
-    if (response.headers.get('content-type')?.split(';')[0] !== 'image/png') {
-      throw new Error('Archivist did not return a PNG image.');
-    }
-    return response.blob();
   }
 
   /**
