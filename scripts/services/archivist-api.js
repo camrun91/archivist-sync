@@ -18,10 +18,25 @@ export class ArchivistApiService {
   /**
    * Sanitize a text field to Markdown (convert HTML if needed).
    * @param {any} value
+   * @param {{ markdown?: boolean }} [opts] markdown: the caller already
+   *   converted this text (see `Utils.markMarkdownPayload`)
    * @returns {string}
    */
-  _sanitizeText(value) {
+  _sanitizeText(value, opts = {}) {
     try {
+      // The single HTML-to-Markdown boundary for payloads: text a caller
+      // already converted is not parsed again, so its character references
+      // and escaped table pipes reach Archivist unchanged. Active content
+      // (`<script>`, `<iframe>`, ...) is still stripped either way.
+      const convert = opts.markdown
+        ? Utils.isActiveHtml(value)
+        : Utils.isHtmlToConvert(value);
+      if (!convert) {
+        return String(value ?? '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
       return Utils.toMarkdownIfHtml?.(value) ?? '';
     } catch (_) {
       return String(value ?? '');
@@ -58,17 +73,20 @@ export class ArchivistApiService {
    */
   _normalizePayload(payload, opts = {}) {
     const p = payload ? { ...payload } : {};
+    // Set by Utils.markMarkdownPayload; a symbol key, so never serialized.
+    const text = { markdown: p[Utils.MARKDOWN_PAYLOAD] === true };
+    delete p[Utils.MARKDOWN_PAYLOAD];
     if ('description' in p) {
-      p.description = this._sanitizeText(p.description);
+      p.description = this._sanitizeText(p.description, text);
       if (opts.stripImageFromDescription) {
         p.description = this._stripLeadingImage(p.description);
       }
     }
     if ('summary' in p) {
-      p.summary = this._sanitizeText(p.summary);
+      p.summary = this._sanitizeText(p.summary, text);
     }
     if ('content' in p) {
-      p.content = this._sanitizeText(p.content);
+      p.content = this._sanitizeText(p.content, text);
     }
     if ('title' in p && typeof p.title === 'string') {
       p.title = String(p.title);
@@ -99,9 +117,19 @@ export class ArchivistApiService {
     q.failureConditions =
       q.failureConditions ?? q.failure_conditions ?? '';
     q.nextAction = q.nextAction ?? q.next_action ?? '';
-    q.progressLog = q.progressLog ?? q.progress_log ?? [];
     q.progressLogEntries =
       q.progressLogEntries ?? q.progress_log_entries ?? [];
+    // Detail responses may expose only the read-only entry shape. Promote those
+    // entries into progressLog (as text) rather than defaulting it to [], which
+    // downstream consumers would pick over the populated entries.
+    q.progressLog =
+      q.progressLog ??
+      q.progress_log ??
+      (q.progressLogEntries.length
+        ? q.progressLogEntries.map((e) =>
+            typeof e === 'string' ? e : e?.text || ''
+          )
+        : []);
     q.relatedCharacters =
       q.relatedCharacters ?? q.related_characters ?? [];
     q.relatedFactions = q.relatedFactions ?? q.related_factions ?? [];
@@ -1233,6 +1261,11 @@ export class ArchivistApiService {
    * @param {string} campaignId
    * @returns {Promise<{success:boolean,data:Array}>}
    */
+  // `format=markdown` keeps headings, lists and paragraph breaks in `content`.
+  // The default `text` form flattens the Lexical document to bare lines and
+  // concatenates list items with no separator, so an imported journal arrived
+  // in Foundry as one run-on paragraph. Older API builds ignore the unknown
+  // query param and simply return the flattened form as before.
   async listJournals(apiKey, campaignId) {
     try {
       let page = 1;
@@ -1241,7 +1274,7 @@ export class ArchivistApiService {
       while (true) {
         const data = await this._request(
           apiKey,
-          `/journals?campaign_id=${encodeURIComponent(campaignId)}&page=${page}&size=${size}`,
+          `/journals?campaign_id=${encodeURIComponent(campaignId)}&page=${page}&size=${size}&format=markdown`,
           { method: 'GET' }
         );
         const items = Array.isArray(data)
@@ -1276,7 +1309,7 @@ export class ArchivistApiService {
     try {
       const data = await this._request(
         apiKey,
-        `/journals/${encodeURIComponent(journalId)}`,
+        `/journals/${encodeURIComponent(journalId)}?format=markdown`,
         { method: 'GET' }
       );
       return { success: true, data };
@@ -1445,7 +1478,13 @@ export class ArchivistApiService {
         if (page >= totalPages || items.length < size) break;
         page += 1;
       }
-      return { success: true, data: all };
+      // The paginated endpoint returns QuestSummary rows. Structured quest data
+      // (objectives and progress logs) only exists on the detail endpoint, but
+      // every Foundry sync consumer needs those fields when creating or diffing
+      // quest sheets. Hydrate summaries here so callers cannot accidentally
+      // interpret omitted fields as empty arrays and erase/hide quest details.
+      const hydrated = await this._hydrateQuestDetails(apiKey, all);
+      return { success: true, data: hydrated };
     } catch (error) {
       console.error(`${CONFIG.MODULE_TITLE} | Failed to list quests:`, error);
       return {
@@ -1453,6 +1492,59 @@ export class ArchivistApiService {
         message: error.message || 'Failed to list quests',
       };
     }
+  }
+
+  /**
+   * Expand quest summary rows into full QuestRead payloads.
+   *
+   * Detail requests are processed by a small worker pool to avoid a large quest
+   * log overwhelming the API. If one detail request fails, retain the summary;
+   * sync can still import the quest rather than failing the entire campaign.
+   * @param {string} apiKey
+   * @param {Array<object>} quests
+   * @returns {Promise<Array<object>>}
+   */
+  async _hydrateQuestDetails(apiKey, quests) {
+    const rows = Array.isArray(quests) ? quests : [];
+    const results = new Array(rows.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(4, rows.length);
+
+    const worker = async () => {
+      while (nextIndex < rows.length) {
+        const index = nextIndex++;
+        const row = rows[index] || {};
+        const hasStructuredDetails =
+          Object.hasOwn(row, 'objectives') &&
+          (Object.hasOwn(row, 'progressLog') ||
+            Object.hasOwn(row, 'progress_log') ||
+            Object.hasOwn(row, 'progressLogEntries') ||
+            Object.hasOwn(row, 'progress_log_entries'));
+
+        if (hasStructuredDetails || !row.id) {
+          results[index] = this._normalizeQuestResponse(row);
+          continue;
+        }
+
+        try {
+          const detail = await this._request(
+            apiKey,
+            `/quests/${encodeURIComponent(row.id)}`,
+            { method: 'GET' }
+          );
+          results[index] = this._normalizeQuestResponse({ ...row, ...detail });
+        } catch (error) {
+          console.warn(
+            `${CONFIG.MODULE_TITLE} | Failed to hydrate quest ${row.id}; using summary`,
+            error
+          );
+          results[index] = this._normalizeQuestResponse(row);
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return results;
   }
 
   /**

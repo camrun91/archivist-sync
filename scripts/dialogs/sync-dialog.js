@@ -2,6 +2,13 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { CONFIG } from '../modules/config.js';
 import { Utils } from '../modules/utils.js';
+import {
+  createDefaultSortSpecs,
+  cycleSortSpec,
+  applySort,
+  buildSortHeaders,
+  SORT_KEYS,
+} from '../modules/sync-table-sort.js';
 
 /**
  * SyncDialog — Two‑phase reconciliation wizard
@@ -21,6 +28,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       stats: { diffs: 0, imports: 0 },
     };
     this._scrollPosition = 0;
+    this._sortSpecs = createDefaultSortSpecs();
   }
 
   static DEFAULT_OPTIONS = {
@@ -40,6 +48,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       sync: SyncDialog.prototype._onSync,
       cancel: SyncDialog.prototype._onCancel,
       refresh: SyncDialog.prototype._onRefresh,
+      sortHeader: SyncDialog.prototype._onSortHeader,
     },
   };
 
@@ -164,14 +173,40 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       stats: this.model.stats,
       syncProgress: this.syncProgress || null,
       hasSelected,
+      sortHeaders: buildSortHeaders(this._sortSpecs),
     };
+  }
+
+  /** Reassign model row arrays from sort prefs (same row object refs). */
+  _applySortToModel() {
+    this.model.diffs = applySort(this.model.diffs, this._sortSpecs.diffs);
+    this.model.imports = applySort(this.model.imports, this._sortSpecs.imports);
+  }
+
+  async _onSortHeader(event, target) {
+    event.preventDefault();
+    const tableId = target?.dataset?.table;
+    const key = target?.dataset?.key;
+    if (tableId !== 'diffs' && tableId !== 'imports') return;
+    if (!SORT_KEYS.has(key)) return;
+
+    this._sortSpecs[tableId] = cycleSortSpec(this._sortSpecs[tableId], key);
+    this._applySortToModel();
+    this._captureScrollPosition();
+    await this.render();
   }
 
   async _onSelectAll(event) {
     event.preventDefault();
     const scope = event?.target?.closest?.('[data-scope]')?.dataset?.scope;
     if (!scope) return;
-    if (scope === 'diffs') this.model.diffs.forEach((d) => (d.selected = true));
+    // Select All arms updates, never deletions. A deletion is irreversible in
+    // both systems, so it stays an explicit per-row choice.
+    if (scope === 'diffs') {
+      this.model.diffs.forEach((d) => {
+        if (!d.deleted) d.selected = true;
+      });
+    }
     if (scope === 'imports')
       this.model.imports.forEach((i) => (i.selected = true));
     this._captureScrollPosition();
@@ -236,7 +271,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       ui.notifications?.warn?.('Archivist world not configured.');
       return;
     }
-    const selectedDiffs = this.model.diffs.filter((d) => d.selected);
+    let selectedDiffs = this.model.diffs.filter((d) => d.selected);
     const selectedImports = this.model.imports.filter((i) => i.selected);
 
     // Show nothing selected warning
@@ -272,22 +307,38 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
     console.debug('[SyncDialog] Real-time sync successfully suppressed');
 
     try {
-      // Confirm deletions before proceeding
-      const deleteDiffs = selectedDiffs.filter((d) => d.deleted);
+      // Confirm deletions before proceeding. Declining must not throw away the
+      // non-destructive half of the sync, so this is a three-way choice:
+      // delete, skip just the deletions, or abandon the run entirely.
+      let deleteDiffs = selectedDiffs.filter((d) => d.deleted);
       if (deleteDiffs.length > 0) {
         const names = deleteDiffs
           .map((d) => foundry.utils.escapeHTML(String(d.name ?? '')))
           .join(', ');
         const confirmed = await foundry.applications.api.DialogV2.confirm({
           window: { title: 'Confirm Deletion' },
-          content: `<p><strong>${deleteDiffs.length}</strong> journal${deleteDiffs.length > 1 ? 's' : ''} will be permanently deleted:</p><p>${names}</p><p>This cannot be undone. Continue?</p>`,
-          yes: { label: 'Delete', icon: 'fas fa-trash' },
-          no: { label: 'Cancel' },
+          content:
+            `<p><strong>${deleteDiffs.length}</strong> Foundry sheet${deleteDiffs.length > 1 ? 's' : ''} will be permanently deleted because ${deleteDiffs.length > 1 ? 'their' : 'its'} Archivist record no longer exists:</p>` +
+            `<p>${names}</p>` +
+            `<p>This cannot be undone. If ${deleteDiffs.length > 1 ? 'those records were' : 'that record was'} deleted by accident, skip the deletions and restore in Archivist first.</p>`,
+          yes: { label: 'Delete them', icon: 'fas fa-trash' },
+          no: { label: 'Skip deletions, apply the rest', icon: 'fas fa-forward' },
+          defaultYes: false,
+          rejectClose: false,
         });
-        if (!confirmed) {
+        if (confirmed === null || confirmed === undefined) {
+          // Dialog dismissed — abandon the whole run rather than guessing.
           this.isLoading = false;
           await this.render();
           return;
+        }
+        if (confirmed === false) {
+          const skipped = new Set(deleteDiffs.map((d) => d.journalId));
+          selectedDiffs = selectedDiffs.filter((d) => !skipped.has(d.journalId));
+          deleteDiffs = [];
+          for (const d of this.model.diffs) {
+            if (skipped.has(d.journalId)) d.selected = false;
+          }
         }
       }
 
@@ -443,6 +494,60 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
     );
   }
 
+  /**
+   * Compare stored HTML while keeping tags, so `# Title` vs `Title` is a
+   * real journal change instead of collapsing to the same plain text.
+   * @param {string} html
+   * @returns {string}
+   */
+  _normalizeHtmlForComparison(html) {
+    const raw = String(html ?? '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
+    // Fold whitespace on the source before decoding entities, so whitespace
+    // written as a reference (`&#32;` between inline tags or inside an
+    // attribute) is kept exactly as written. Fold only HTML's collapsible
+    // whitespace (space, tab, LF, FF); U+2003, U+00A0 and the like render
+    // with their own width.
+    const parked = [];
+    const withoutCode = raw.replace(
+      /<(pre|code)\b[^>]*>[\s\S]*?<\/\1>/gi,
+      (m) => `\uE000${parked.push(m) - 1}\uE001`
+    );
+    const folded = withoutCode
+      .replace(/[ \t\f]+/g, ' ')
+      .replace(/>[ \t\n\f]+</g, '><')
+      .replace(/^[ \t\n\f]+|[ \t\n\f]+$/g, '')
+      .replace(/\uE000(\d+)\uE001/g, (_m, i) => parked[Number(i)] ?? '');
+    // Let the browser parse entity references after folding. This keeps
+    // text and attribute-value boundaries intact: unescaping `&quot;` in the
+    // serialized source could otherwise turn attribute data into a new
+    // attribute and hide a real formatting change. Parse as a fragment
+    // through an inert <template>: a full-document parse would move leading
+    // <style>, <link> or <meta> into <head> and drop them from the result.
+    if (typeof document !== 'undefined' && document.createElement) {
+      const template = document.createElement('template');
+      template.innerHTML = folded;
+      return template.innerHTML;
+    }
+    return folded.replace(
+      /(<[^>]*>)|&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|(apos|quot));/g,
+      (ref, tag, dec, hex, named) => {
+        // The fallback is primarily for non-browser tests. Leave markup
+        // untouched so entity values cannot affect attribute boundaries.
+        if (tag) return tag;
+        if (named) return named === 'apos' ? "'" : '"';
+        const cp = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+        // Keep markup-significant and invalid references as written.
+        if (cp === 38 || cp === 60 || cp === 62) return ref;
+        if (cp < 1 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          return ref;
+        }
+        return String.fromCodePoint(cp);
+      }
+    );
+  }
+
   /** Normalize quest objectives for stable JSON comparison. */
   _normalizeQuestObjectives(arr) {
     return JSON.stringify(
@@ -562,6 +667,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
           imports: [],
           stats: { diffs: 0, imports: 0 },
         };
+        this._applySortToModel();
         return;
       }
 
@@ -691,27 +797,39 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
             /* ignore */
           }
         } else {
+          // Description mapping: Foundry HTML vs Archivist Markdown
           try {
             const textPage =
               (j?.pages?.contents || []).find((p) => p.type === 'text') || null;
             const stored = Utils.extractPageHtml(textPage) || '';
-            const foundryPlain = Utils.toMarkdownIfHtml(stored);
-            const archMd = String(
-              (arch.description ?? arch.summary ?? arch.content) || ''
-            );
+            const archMd = Utils.archivistBodyText(type, arch);
             const archHtml = Utils.markdownToStoredHtml(archMd);
-            const archivistPlain = Utils.toMarkdownIfHtml(archHtml);
 
-            // Normalize both sides for comparison to handle newline/whitespace differences
-            const foundryNormalized =
-              this._normalizeTextForComparison(foundryPlain);
-            const archivistNormalized =
-              this._normalizeTextForComparison(archivistPlain);
-
-            if (
-              archivistNormalized &&
-              foundryNormalized !== archivistNormalized
-            ) {
+            // Journals now arrive as Markdown specifically to restore
+            // headings/lists. Compare rendered HTML so `Title` vs `# Title`
+            // is a real change, and allow an explicit empty Archivist body
+            // to clear a stale Foundry page.
+            let differs;
+            if (String(type) === 'Journal') {
+              const storedHtml =
+                Number(textPage?.text?.format ?? 0) === 2
+                  ? Utils.markdownToStoredHtml(stored)
+                  : stored;
+              differs =
+                this._normalizeHtmlForComparison(storedHtml) !==
+                this._normalizeHtmlForComparison(archHtml);
+            } else {
+              const foundryNormalized = this._normalizeTextForComparison(
+                Utils.toMarkdownIfHtml(stored)
+              );
+              const archivistNormalized = this._normalizeTextForComparison(
+                Utils.toMarkdownIfHtml(archHtml)
+              );
+              differs = !!(
+                archivistNormalized && foundryNormalized !== archivistNormalized
+              );
+            }
+            if (differs) {
               changes.description = { from: stored, to: archMd };
             }
           } catch (_) {
@@ -853,7 +971,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
           type,
           id,
           name: row.character_name || row.name || row.title || 'Untitled',
-          description: row.description || row.summary || row.content || '',
+          description: Utils.archivistBodyText(type, row),
           image: row.image || '',
           selected: false,
           createCore: false,
@@ -887,6 +1005,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
         imports,
         stats: { diffs: diffs.length, imports: imports.length },
       };
+      this._applySortToModel();
     } finally {
       this.isLoading = false;
     }
@@ -1057,7 +1176,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
                     : null;
     if (!sheetType) return;
     // Convert markdown from Archivist to HTML for Foundry storage (sessions use summary)
-    const markdownContent = String(row.description || row.summary || row.content || '');
+    const markdownContent = Utils.archivistBodyText(row.type, row);
     const htmlContent = Utils.markdownToStoredHtml(markdownContent);
 
     // Determine folder ID based on sheet type using saved destinations
@@ -1191,13 +1310,17 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       }
     }
     // For sessions, set sessionDate flag for later edits
-    if (sheetType === 'recap' && row.session_date) {
+    if (sheetType === 'recap') {
       try {
-        await journal.setFlag(
-          CONFIG.MODULE_ID,
-          'sessionDate',
-          String(row.session_date)
-        );
+        if (row.session_date) {
+          await journal.setFlag(
+            CONFIG.MODULE_ID,
+            'sessionDate',
+            String(row.session_date)
+          );
+        } else {
+          await journal.unsetFlag(CONFIG.MODULE_ID, 'sessionDate');
+        }
       } catch (_) {}
     }
     // Ensure chronological ordering within the Recaps folder (oldest -> newest)
@@ -1370,7 +1493,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
               else if (itemId) targetDoc = game.items?.get?.(itemId) || null;
               else if (sceneId) targetDoc = game.scenes?.get?.(sceneId) || null;
 
-              const md = String(row.description || row.summary || row.content || '');
+              const md = Utils.archivistBodyText(row.type, row);
               const html = Utils.markdownToStoredHtml(md);
 
               if (targetDoc) {

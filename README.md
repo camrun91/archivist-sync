@@ -22,9 +22,19 @@ Foundry VTT v14 module to connect your world to the Archivist service. It provid
 3. Restart Foundry and enable the module in your world’s Module Settings.
 
 ### Manifest URL
-Use the stable production manifest URL:
 
-`https://github.com/camrun91/archivist-sync/releases/latest/download/module.json`
+Foundry v14 (current line):
+
+`https://github.com/camrun91/archivist-sync/releases/download/v14-latest/module.json`
+
+Foundry v13 (legacy line, maintained on `release/v13`):
+
+`https://github.com/camrun91/archivist-sync/releases/download/v13-latest/module.json`
+
+> Each `*-latest` URL becomes live with the first stable release on its track. Until
+> then, existing v13 installs continue to work through
+> `https://github.com/camrun91/archivist-sync/releases/latest/download/module.json`,
+> which stays pinned to the v13 line.
 
 ### Beta Releases (Testing)
 
@@ -174,7 +184,7 @@ Examples (representative; bodies vary by type):
 
 ## Security & Permissions
 
-- The API key is stored as a world-scoped setting and obfuscated in the UI.
+- The API key is stored for the current world and in this browser. An empty copy is filled from the other on load. The value is obfuscated in the UI.
 - Real‑Time Sync and the "Sync with Archivist" button execute only on GM clients.
 - The sidebar chat is available to all users once the world is configured and initialized.
 - GM chat requests can include private journal context during retrieval when the GM setting is enabled; non-GM requests always send `gm_permissions: false`.
@@ -245,10 +255,8 @@ archivist-sync/
 │   │   │   └── page-sheet-v2.js             # DocumentSheetV2 custom sheets (Entry/PC/NPC/Item/Location/Faction/Recap)
 │   │   ├── toc/
 │   │   │   └── toc-window.js                # Archivist Hub window (ApplicationV2)
-│   │   ├── reconcile/
-│   │   │   └── reconcile-service.js         # Full sync reconciliation service
-│   │   └── adapters/
-│   │       └── system-adapter.js            # System-specific field adapters
+│   │   └── reconcile/
+│   │       └── reconcile-service.js         # Full sync reconciliation service
 │   ├── services/
 │   │   └── archivist-api.js                 # API client with throttling and retries
 │   ├── dialogs/
