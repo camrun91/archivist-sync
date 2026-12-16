@@ -186,16 +186,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Commit updated module.json back to staging
+      - name: Leave module.json on staging unchanged
         run: |
-          # Check if module.json has changes
+          # The zip and module.json uploaded above already carry the beta
+          # version and beta-latest URLs. staging requires every change to
+          # arrive through a pull request, so this job must not push the
+          # rewritten manifest back. The next run still derives its beta
+          # version from the base version committed on the branch.
           if git diff --quiet module.json; then
-            echo "ℹ️  No changes to module.json, skipping commit"
+            echo "module.json on staging already matches the release manifest."
           else
-            git add module.json
-            git commit -m "chore: update module.json URLs for beta release ${{ steps.get_version.outputs.TAG }} [skip ci]"
-            git push origin staging
-            echo "✅ Pushed updated module.json to staging branch"
+            echo "Published the beta manifest with the release assets only."
+            git --no-pager diff -- module.json || true
           fi
 
       - name: Notify on Success
