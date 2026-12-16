@@ -2592,7 +2592,26 @@ export class Utils {
         if (Object.keys(updates).length) {
           await existing.update(updates, { render: false });
         }
-        await this.ensureJournalTextPage(existing, html);
+        // Keep the local document links an adopted journal page already has,
+        // as a sync from Archivist does. Imported lazily: journal-links.js
+        // imports this module.
+        let nextHtml = html;
+        if (normalizedType === 'journal' && html) {
+          try {
+            const page = (existing.pages?.contents || []).find(
+              (p) => p.type === 'text'
+            );
+            if (page) {
+              const { restoreJournalLinks } = await import(
+                './journal-links.js'
+              );
+              nextHtml = restoreJournalLinks(page, html);
+            }
+          } catch (e) {
+            console.warn('[Archivist Sync] Could not restore journal links', e);
+          }
+        }
+        await this.ensureJournalTextPage(existing, nextHtml);
         const priorFlags = existing.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
         await existing.setFlag(CONFIG.MODULE_ID, 'archivist', {
           ...priorFlags,
