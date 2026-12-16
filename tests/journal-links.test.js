@@ -508,3 +508,153 @@ test(
     );
   }
 );
+
+test('a mixed backtick-tilde span at line start is not a fence opener', () => {
+  const markdown = ['`~` inline', scene, ''].join('\n');
+  const page = { type: 'text', text: { format: 2, markdown } };
+  assert.equal(
+    journalPageToMarkdown(page),
+    '`~` inline\nUnwelcome Party'
+  );
+});
+
+test('a mixed backtick-tilde line does not close a backtick fence', () => {
+  const markdown = ['```', '`~`', scene, '```', '', scene].join('\n');
+  const page = { type: 'text', text: { format: 2, markdown } };
+  assert.equal(
+    journalPageToMarkdown(page),
+    ['```', '`~`', scene, '```', '', 'Unwelcome Party'].join('\n')
+  );
+});
+
+test(
+  'a leading-space link label keeps the correct occurrence beside plain text',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<p>Meet @UUID[Actor.a]{ Bob} and Bob today.</p>'
+    );
+    assert.match(
+      restored,
+      /Meet @UUID\[Actor\.a\]\{ Bob\} and Bob today\./
+    );
+  }
+);
+
+test(
+  'a leading-space link label survives when it is the only occurrence',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip('<p>Meet @UUID[Actor.a]{ Bob} today.</p>');
+    assert.match(restored, /Meet @UUID\[Actor\.a\]\{ Bob\} today\./);
+  }
+);
+
+test(
+  'a bullet-only link label keeps the list prefix on restore',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<ul><li>See @UUID[Actor.a]{•}</li></ul>'
+    );
+    assert.match(restored, /• See @UUID\[Actor\.a\]\{•\}/);
+    assert.doesNotMatch(restored, /<p>@UUID\[Actor\.a\]\{•\} See/);
+  }
+);
+
+test(
+  'a link inside a stripped leading prefix does not jump to a later occurrence',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const leadingSpace = roundTrip('<p>@UUID[Actor.a]{ Bob} and Bob today.</p>');
+    assert.equal(leadingSpace, '<p>Bob and Bob today.</p>');
+
+    const leadingBullet = roundTrip('<p>@UUID[Actor.a]{•} and •</p>');
+    assert.equal(leadingBullet, '<p>• and •</p>');
+  }
+);
+
+test(
+  'adjacent links sharing collapsed table whitespace never nest or jump',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const adjacent = roundTrip(
+      '<table><thead><tr><th>H</th></tr></thead><tbody><tr>' +
+        '<td>See @UUID[Actor.a]{Bob }@UUID[Actor.b]{ Bob Smith}.</td>' +
+        '</tr></tbody></table><p>Old.</p>',
+      (md) => md.replace('Old.', 'New.')
+    );
+    assert.match(
+      adjacent,
+      /<td>See @UUID\[Actor\.a\]\{Bob \}@UUID\[Actor\.b\]\{ Bob Smith\}\.<\/td>/
+    );
+
+    const spacesOnly = roundTrip(
+      '<table><thead><tr><th>H</th></tr></thead><tbody><tr>' +
+        '<td>A@UUID[Actor.a]{ }@UUID[Actor.b]{ }B</td>' +
+        '</tr></tbody></table><p>Old.</p>',
+      (md) => md.replace('Old.', 'New.')
+    );
+    assert.doesNotMatch(spacesOnly, /@UUID\[Actor\.b\]\{[^}]*@UUID/);
+  }
+);
+
+test(
+  'Utils.createCustomJournalForImport adopts a journal page and restores its link',
+  { skip: domSkip },
+  async (t) => {
+    withDom(t);
+    const archivistId = 'import-journal-1';
+    let savedContent = '';
+    const page = {
+      type: 'text',
+      text: {
+        content: '<p>See @UUID[Actor.a]{Bob}</p>',
+        format: 1,
+      },
+      update: async (data) => {
+        if (data.text?.content != null) savedContent = data.text.content;
+      },
+    };
+    const existing = {
+      id: 'journal-existing',
+      name: 'Lore',
+      img: null,
+      sort: 0,
+      folder: null,
+      flags: { core: {} },
+      pages: { contents: [page] },
+      getFlag: (_module, key) =>
+        key === 'archivist'
+          ? { archivistId, sheetType: 'journal' }
+          : undefined,
+      setFlag: async () => {},
+      update: async () => {},
+    };
+    game.journal = { contents: [existing] };
+    t.after(() => delete game.journal);
+    const ensureFolders = Utils.ensureArchivistFolders;
+    const getFolder = Utils.getArchivistFolder;
+    Utils.ensureArchivistFolders = async () => {};
+    Utils.getArchivistFolder = () => null;
+    t.after(() => {
+      Utils.ensureArchivistFolders = ensureFolders;
+      Utils.getArchivistFolder = getFolder;
+    });
+
+    const incoming = Utils.markdownToStoredHtml('See Bob');
+    const journal = await Utils.createCustomJournalForImport({
+      name: 'Lore',
+      html: incoming,
+      sheetType: 'journal',
+      archivistId,
+    });
+    assert.equal(journal, existing);
+    assert.match(savedContent, /See @UUID\[Actor\.a\]\{Bob\}/);
+  }
+);

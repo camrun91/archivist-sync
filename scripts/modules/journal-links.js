@@ -64,7 +64,7 @@ function indentOf(line) {
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
-const FENCE_OPEN = /^\s*([`~]{3,})/;
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
 
 // Replace tokens in prose only: a token inside a fenced or indented code
 // block or an inline code span is a literal example and is kept as written.
@@ -97,7 +97,7 @@ function labelsForMarkdown(text, page) {
     const body = line.replace(/\r?\n$/, '');
     if (fence) {
       out.push(line);
-      const close = body.match(/^\s*([`~]+)\s*$/);
+      const close = body.match(/^\s*(`+|~+)\s*$/);
       if (
         close &&
         indentOf(body) < 4 &&
@@ -277,26 +277,33 @@ function journalPassages(root) {
   return passages;
 }
 
+const PASSAGE_PREFIX = /^[ \t\n\r\f]*(?:•\s*)?/;
+
 // Compare passages the way they read after a trip through Archivist, which
 // flattens inline formatting and writes list items as "• " lines.
 function passageKey(text) {
-  return Utils._foldHtmlWhitespace(text).replace(/^•\s*/, '');
+  return Utils._foldHtmlWhitespace(text.replace(PASSAGE_PREFIX, ''));
 }
 
 // Whitespace runs read as one space after a sync (table cells collapse them),
-// so occurrences are counted on folded text. `map` gives each folded
-// character's offset in the original.
-function foldWhitespace(text) {
+// so occurrences are counted on folded text.
+function foldWhitespace(text, { stripBullet = false } = {}) {
+  const start = stripBullet ? text.match(PASSAGE_PREFIX)[0].length : 0;
   let folded = '';
-  const map = [];
-  for (let i = 0; i < text.length; i += 1) {
+  const spans = [];
+  for (let i = start; i < text.length; i += 1) {
     if (/[ \t\n\r\f]/.test(text[i])) {
-      if (folded.endsWith(' ')) continue;
+      if (folded.endsWith(' ')) {
+        spans[spans.length - 1].end = i + 1;
+        continue;
+      }
       folded += ' ';
-    } else folded += text[i];
-    map.push(i);
+    } else {
+      folded += text[i];
+    }
+    spans.push({ start: i, end: i + 1 });
   }
-  return { folded, map };
+  return { folded, spans };
 }
 
 // Matches may overlap ("ana" twice in "banana"), so the search steps one
@@ -332,14 +339,26 @@ function readLocalPassage(nodes, included, page) {
   }
   // Number each link by the label matches that start before it in the
   // whole folded passage, including ones that overlap its own label.
-  const { folded, map } = foldWhitespace(plain);
+  const { folded, spans } = foldWhitespace(plain, { stripBullet: true });
+  const matched = [];
   for (const link of links) {
-    let at = map.findIndex((offset) => offset >= link.start);
-    if (at === -1) at = folded.length;
-    link.index = matchesBefore(folded, foldWhitespace(link.label).folded, at);
-    delete link.start;
+    const at = spans.findIndex((span) => span.end > link.start);
+    const needle = foldWhitespace(link.label).folded;
+    if (
+      at === -1 ||
+      !needle ||
+      spans[at].start > link.start ||
+      !folded.startsWith(needle, at)
+    ) {
+      continue;
+    }
+    matched.push({
+      label: link.label,
+      token: link.token,
+      index: matchesBefore(folded, needle, at),
+    });
   }
-  return { key: passageKey(plain), links };
+  return { key: passageKey(plain), links: matched };
 }
 
 // Put each link back on the same occurrence of its label in the incoming
@@ -347,11 +366,19 @@ function readLocalPassage(nodes, included, page) {
 // anchors included, as on the local side; a label that lands in code or an
 // anchor, or is split across formatting, stays text.
 function spliceLinks(nodes, editable, links) {
+  const { folded, spans } = foldWhitespace(
+    nodes.map((node) => node.data).join(''),
+    { stripBullet: true }
+  );
+  const ranges = [];
+  let offset = 0;
+  for (const node of nodes) {
+    ranges.push({ node, start: offset, end: offset + node.data.length });
+    offset += node.data.length;
+  }
+  let limit = offset;
   // Later occurrences first, so earlier offsets stay valid.
   for (const { label, token, index } of [...links].reverse()) {
-    const { folded, map } = foldWhitespace(
-      nodes.map((node) => node.data).join('')
-    );
     const needle = foldWhitespace(label).folded;
     if (!needle) continue;
     let found = folded.indexOf(needle);
@@ -359,20 +386,33 @@ function spliceLinks(nodes, editable, links) {
       found = folded.indexOf(needle, found + 1);
     }
     if (found === -1) continue;
-    const at = map[found];
-    const length = map[found + needle.length - 1] + 1 - at;
-    let offset = 0;
-    for (const node of nodes) {
-      const end = offset + node.data.length;
+    const leadingSpaces = label.match(/^[ \t\n\r\f]+/)?.[0].length ?? 0;
+    const trailingSpaces = label.match(/[ \t\n\r\f]+$/)?.[0].length ?? 0;
+    const first = spans[found];
+    const last = spans[found + needle.length - 1];
+    const at = leadingSpaces
+      ? Math.max(first.start, Math.min(first.end, limit) - leadingSpaces)
+      : first.start;
+    const endOffset = trailingSpaces
+      ? Math.min(
+          last.end,
+          limit,
+          (last === first ? at : last.start) + trailingSpaces
+        )
+      : last.end;
+    if (endOffset > limit || endOffset <= at) continue;
+    for (const { node, start, end } of ranges) {
       if (at < end) {
-        if (editable.has(node) && at + length <= end) {
-          const local = at - offset;
+        if (editable.has(node) && endOffset <= end) {
+          const local = at - start;
           node.data =
-            node.data.slice(0, local) + token + node.data.slice(local + length);
+            node.data.slice(0, local) +
+            token +
+            node.data.slice(local + (endOffset - at));
+          limit = at;
         }
         break;
       }
-      offset = end;
     }
   }
 }
