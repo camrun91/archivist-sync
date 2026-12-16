@@ -426,3 +426,33 @@ test(
     assert.match(restored, /New news\./);
   }
 );
+
+test('character references and backticks in labels stay literal', () => {
+  const page = {
+    type: 'text',
+    text: {
+      format: 2,
+      markdown:
+        'Meet @UUID[Actor.a]{&copy;} and @UUID[Actor.b]{`Bob`}, ' +
+        'not `@UUID[Actor.c]{Code}`.',
+    },
+  };
+  assert.equal(
+    journalPageToMarkdown(page),
+    'Meet \\&copy; and \\`Bob\\`, not `@UUID[Actor.c]{Code}`.'
+  );
+});
+
+test(
+  'a label with a character reference round trips',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      'Meet @UUID[Actor.a]{&copy;}.\n\nOld news.',
+      (md) => md.replace('Old news.', 'New news.'),
+      2
+    );
+    assert.match(restored, /<p>Meet @UUID\[Actor\.a\]\{&amp;copy;\}\.<\/p>/);
+  }
+);

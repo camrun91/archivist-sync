@@ -28,7 +28,7 @@ function linkLabel(uuid, label, page) {
 function escapeMarkdownText(text, { tableCell = false } = {}) {
   const escape = (part) =>
     part
-      .replace(/[\\`*_[\]{}<>#|~!]/g, '\\$&')
+      .replace(/[\\`*_[\]{}<>#|~!&]/g, '\\$&')
       .replace(/^(\s*)([-+=])/, '$1\\$2')
       .replace(/^(\s*\d+)([.)])/, '$1\\$2');
   if (!tableCell) return escape(text);
@@ -75,8 +75,13 @@ function labelsForMarkdown(text, page) {
   const labelsForMarkdownProse = (chunk) =>
     labelsForJournalText(chunk, page, { escape: true });
   const flush = () => {
+    // A backtick inside a whole token's {label} is label text, not code:
+    // hide it while finding code spans. Same length, so offsets hold.
+    const masked = prose.replace(UUID_LINK, (token) =>
+      token.replaceAll('`', ' ')
+    );
     let i = 0;
-    for (const span of Utils._markdownCodeSpans(prose)) {
+    for (const span of Utils._markdownCodeSpans(masked)) {
       out.push(labelsForMarkdownProse(prose.slice(i, span.openIdx)));
       out.push(prose.slice(span.openIdx, span.closeEnd));
       i = span.closeEnd;
