@@ -299,16 +299,14 @@ function foldWhitespace(text) {
   return { folded, map };
 }
 
-function countOccurrences(text, label) {
-  text = foldWhitespace(text).folded;
-  label = foldWhitespace(label).folded;
+// Matches may overlap ("ana" twice in "banana"), so the search steps one
+// character at a time; both sides count over the whole passage the same way.
+function matchesBefore(text, label, before) {
   let count = 0;
-  for (
-    let i = text.indexOf(label);
-    i !== -1;
-    i = text.indexOf(label, i + label.length)
-  )
+  for (let i = text.indexOf(label); i !== -1 && i < before; ) {
     count += 1;
+    i = text.indexOf(label, i + 1);
+  }
   return count;
 }
 
@@ -326,15 +324,20 @@ function readLocalPassage(nodes, included, page) {
     for (const match of node.data.matchAll(UUID_LINK)) {
       plain += node.data.slice(cursor, match.index);
       const label = linkLabel(match[1], match[2], page);
-      links.push({
-        label,
-        token: match[0],
-        index: countOccurrences(plain, label),
-      });
+      links.push({ label, token: match[0], start: plain.length });
       plain += label;
       cursor = match.index + match[0].length;
     }
     plain += node.data.slice(cursor);
+  }
+  // Number each link by the label matches that start before it in the
+  // whole folded passage, including ones that overlap its own label.
+  const { folded, map } = foldWhitespace(plain);
+  for (const link of links) {
+    let at = map.findIndex((offset) => offset >= link.start);
+    if (at === -1) at = folded.length;
+    link.index = matchesBefore(folded, foldWhitespace(link.label).folded, at);
+    delete link.start;
   }
   return { key: passageKey(plain), links };
 }
@@ -353,7 +356,7 @@ function spliceLinks(nodes, editable, links) {
     if (!needle) continue;
     let found = folded.indexOf(needle);
     for (let n = 0; found !== -1 && n < index; n += 1) {
-      found = folded.indexOf(needle, found + needle.length);
+      found = folded.indexOf(needle, found + 1);
     }
     if (found === -1) continue;
     const at = map[found];

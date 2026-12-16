@@ -492,3 +492,19 @@ test(
     );
   }
 );
+
+test(
+  'a link keeps its place when its label overlaps the text before it',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<p>ban@UUID[Actor.a]{ana} and ana@UUID[Actor.b]{nas}</p><p>Old news.</p>',
+      (md) => md.replace('Old news.', 'New news.')
+    );
+    assert.match(
+      restored,
+      /<p>ban@UUID\[Actor\.a\]\{ana\} and ana@UUID\[Actor\.b\]\{nas\}<\/p>/
+    );
+  }
+);
