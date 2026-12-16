@@ -226,7 +226,7 @@ export function journalPageToMarkdown(page) {
 // token across elements. Tokens stand in as private-use placeholders, apart
 // from the renderer's own \uE000-\uE004, which carry no Markdown meaning,
 // and come back as escaped text.
-function markdownToHtmlKeepingLinks(markdown) {
+export function markdownToHtmlKeepingLinks(markdown) {
   const tokens = [];
   const guarded = markdown.replace(UUID_LINK, (token) => {
     tokens.push(token);
@@ -283,7 +283,25 @@ function passageKey(text) {
   return Utils._foldHtmlWhitespace(text).replace(/^•\s*/, '');
 }
 
+// Whitespace runs read as one space after a sync (table cells collapse them),
+// so occurrences are counted on folded text. `map` gives each folded
+// character's offset in the original.
+function foldWhitespace(text) {
+  let folded = '';
+  const map = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (/[ \t\n\r\f]/.test(text[i])) {
+      if (folded.endsWith(' ')) continue;
+      folded += ' ';
+    } else folded += text[i];
+    map.push(i);
+  }
+  return { folded, map };
+}
+
 function countOccurrences(text, label) {
+  text = foldWhitespace(text).folded;
+  label = foldWhitespace(label).folded;
   let count = 0;
   for (
     let i = text.indexOf(label);
@@ -328,22 +346,26 @@ function readLocalPassage(nodes, included, page) {
 function spliceLinks(nodes, editable, links) {
   // Later occurrences first, so earlier offsets stay valid.
   for (const { label, token, index } of [...links].reverse()) {
-    const text = nodes.map((node) => node.data).join('');
-    let at = text.indexOf(label);
-    for (let n = 0; at !== -1 && n < index; n += 1) {
-      at = text.indexOf(label, at + label.length);
+    const { folded, map } = foldWhitespace(
+      nodes.map((node) => node.data).join('')
+    );
+    const needle = foldWhitespace(label).folded;
+    if (!needle) continue;
+    let found = folded.indexOf(needle);
+    for (let n = 0; found !== -1 && n < index; n += 1) {
+      found = folded.indexOf(needle, found + needle.length);
     }
-    if (at === -1) continue;
+    if (found === -1) continue;
+    const at = map[found];
+    const length = map[found + needle.length - 1] + 1 - at;
     let offset = 0;
     for (const node of nodes) {
       const end = offset + node.data.length;
       if (at < end) {
-        if (editable.has(node) && at + label.length <= end) {
+        if (editable.has(node) && at + length <= end) {
           const local = at - offset;
           node.data =
-            node.data.slice(0, local) +
-            token +
-            node.data.slice(local + label.length);
+            node.data.slice(0, local) + token + node.data.slice(local + length);
         }
         break;
       }

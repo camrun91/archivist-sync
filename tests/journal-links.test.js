@@ -456,3 +456,39 @@ test(
     assert.match(restored, /<p>Meet @UUID\[Actor\.a\]\{&amp;copy;\}\.<\/p>/);
   }
 );
+
+test('the journal editor keeps a Markdown label token whole', async () => {
+  const markdown = 'Meet @UUID[Actor.a]{*Bob*}.';
+  const page = {
+    type: 'text',
+    text: { format: 2, markdown },
+    getFlag: () => ({ sheetType: 'journal' }),
+  };
+  const sheet = new JournalPageSheetV2();
+  sheet.document = {
+    name: 'Encounter',
+    getFlag: () => ({ sheetType: 'journal' }),
+    pages: { contents: [page] },
+  };
+  sheet._editMode = true;
+  const editing = await sheet._prepareContext();
+  assert.equal(editing.setup.rawContent, '<p>Meet @UUID[Actor.a]{*Bob*}.</p>');
+});
+
+test(
+  'occurrences are counted the way a table cell collapses whitespace',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '<table><thead><tr><th>Who</th></tr></thead><tbody><tr>' +
+        '<td>Bob  Smith and @UUID[Actor.a]{Bob Smith} greeted Bob Smith.</td>' +
+        '</tr></tbody></table><p>Old news.</p>',
+      (md) => md.replace('Old news.', 'New news.')
+    );
+    assert.match(
+      restored,
+      /Bob Smith and @UUID\[Actor\.a\]\{Bob Smith\} greeted Bob Smith\./
+    );
+  }
+);

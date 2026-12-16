@@ -7,7 +7,11 @@ import {
   setLocationParent,
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
-import { journalHtmlToMarkdown, journalLinkTokens } from '../journal-links.js';
+import {
+  journalHtmlToMarkdown,
+  journalLinkTokens,
+  markdownToHtmlKeepingLinks,
+} from '../journal-links.js';
 
 const V2 = foundry.applications.api;
 
@@ -1409,8 +1413,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           const mdTrim = (md || '').trim();
           const mdLooksHtml = mdTrim.startsWith('<') && mdTrim.includes('>');
           if (mdLooksHtml) return mdTrim;
-          // Convert Markdown to HTML for display
-          const html = Utils.markdownToStoredHtml(md);
+          // Convert Markdown to HTML for display, keeping @UUID tokens whole
+          const html = markdownToHtmlKeepingLinks(md);
           console.log(
             `[Sheet] Converted markdown to HTML, length:`,
             html.length
@@ -1438,7 +1442,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           const mdTrim = (md || '').trim();
           const mdLooksHtml = mdTrim.startsWith('<') && mdTrim.includes('>');
           if (mdLooksHtml) return mdTrim;
-          const html = Utils.markdownToStoredHtml(md);
+          const html = markdownToHtmlKeepingLinks(md);
           console.log(
             `[Sheet] Converted markdown to HTML, length:`,
             html.length
