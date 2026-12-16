@@ -1,7 +1,9 @@
 import { Utils } from './utils.js';
 
-const UUID_LINK = /@UUID\[([.\w-]+)\](?:\{([^{}\r\n]*)\})?/g;
+// A link may target a heading on a page: @UUID[JournalEntry.a.JournalEntryPage.b#slug].
+const UUID_LINK = /@UUID\[([.\w-]+(?:#[^\]\s#{}]+)?)\](?:\{([^{}\r\n]*)\})?/g;
 const UUID = /^[.\w-]+$/;
+const HASH = /^[^\]\s#{}]+$/;
 const EXCLUDED_TEXT = 'a, code, pre, script, style, textarea';
 const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, blockquote, div';
 
@@ -10,7 +12,10 @@ function linkLabel(uuid, label, page) {
   try {
     const resolve =
       globalThis.foundry?.utils?.fromUuidSync ?? globalThis.fromUuidSync;
-    return resolve?.(uuid, { relative: page })?.name || 'Foundry document';
+    return (
+      resolve?.(uuid.split('#')[0], { relative: page })?.name ||
+      'Foundry document'
+    );
   } catch (_) {
     return 'Foundry document';
   }
@@ -33,18 +38,16 @@ function escapeMarkdownText(text, { tableCell = false } = {}) {
     .join('');
 }
 
-// escape: 'none' keeps labels as written; 'names' escapes resolved document
-// names only, for Markdown journals whose {labels} are already Markdown
-// source; 'all' escapes {labels} too, for HTML text converted to Markdown.
+// A link's label, written or resolved, is plain text where Foundry shows it,
+// so it is escaped wherever the result is read as Markdown.
 function labelsForJournalText(
   text,
   page,
-  { escape = 'none', tableCell = false } = {}
+  { escape = false, tableCell = false } = {}
 ) {
   return text.replace(UUID_LINK, (_token, uuid, label) => {
     const text = linkLabel(uuid, label, page);
-    const literal = escape === 'all' || (escape === 'names' && !label);
-    return literal ? escapeMarkdownText(text, { tableCell }) : text;
+    return escape ? escapeMarkdownText(text, { tableCell }) : text;
   });
 }
 
@@ -70,7 +73,7 @@ function labelsForMarkdown(text, page) {
   const out = [];
   let prose = '';
   const labelsForMarkdownProse = (chunk) =>
-    labelsForJournalText(chunk, page, { escape: 'names' });
+    labelsForJournalText(chunk, page, { escape: true });
   const flush = () => {
     let i = 0;
     for (const span of Utils._markdownCodeSpans(prose)) {
@@ -90,20 +93,35 @@ function labelsForMarkdown(text, page) {
     if (fence) {
       out.push(line);
       const close = body.match(/^\s*([`~]+)\s*$/);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length)
+      if (
+        close &&
+        indentOf(body) < 4 &&
+        close[1][0] === fence[0] &&
+        close[1].length >= fence.length
+      ) {
         fence = null;
+        prev = 'blank';
+      }
       continue;
     }
     const open = body.match(FENCE_OPEN);
-    if (open && indentOf(body) < 4) {
+    // A backtick fence's info string can't hold a backtick: ```a``` is an
+    // inline code span, not the start of a block.
+    const isFence =
+      open &&
+      indentOf(body) < 4 &&
+      !(open[1][0] === '`' && body.slice(open[0].length).includes('`'));
+    if (isFence) {
       flush();
       out.push(line);
       fence = open[1];
       prev = 'text';
       continue;
     }
+    // A blank line ends a paragraph, and a code span can't cross one.
     if (!body.trim()) {
-      prose += line;
+      flush();
+      out.push(line);
       prev = prev === 'code' ? 'code-blank' : 'blank';
       continue;
     }
@@ -157,10 +175,11 @@ export function journalLinkTokens(html) {
   const root = template.content;
   for (const anchor of root.querySelectorAll('a.content-link[data-uuid]')) {
     const uuid = anchor.dataset.uuid;
-    if (!UUID.test(uuid ?? '')) continue;
+    const hash = anchor.dataset.hash;
+    if (!UUID.test(uuid ?? '') || (hash && !HASH.test(hash))) continue;
     const label = anchor.textContent.trim();
     const safeLabel = label && !/[{}\r\n]/.test(label) ? `{${label}}` : '';
-    const token = `@UUID[${uuid}]${safeLabel}`;
+    const token = `@UUID[${uuid}${hash ? `#${hash}` : ''}]${safeLabel}`;
     anchor.replaceWith(root.ownerDocument.createTextNode(token));
   }
   return template.innerHTML;
@@ -171,15 +190,15 @@ export function journalHtmlForSync(html, page, { markdown = false } = {}) {
   const template = journalFragment(journalLinkTokens(html));
   for (const node of journalTextNodes(template.content)) {
     node.data = labelsForJournalText(node.data, page, {
-      escape: markdown ? 'all' : 'none',
+      escape: markdown,
       tableCell: markdown && !!node.parentElement?.closest('td, th'),
     });
   }
   return template.innerHTML;
 }
 
-// HTML journal text as the Markdown sent to Archivist. Resolved document
-// names are escaped, since the HTML around them is stripped to Markdown.
+// HTML journal text as the Markdown sent to Archivist. Link labels are
+// escaped, since the HTML around them is stripped to Markdown.
 export function journalHtmlToMarkdown(html, page) {
   return Utils.toMarkdownIfHtml(
     journalHtmlForSync(html, page, { markdown: true })

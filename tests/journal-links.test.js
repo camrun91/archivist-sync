@@ -34,9 +34,8 @@ globalThis.window ??= {};
 const { JournalPageSheetV2 } = await import(
   '../scripts/modules/sheets/page-sheet-v2.js'
 );
-const { journalPageToMarkdown, restoreJournalLinks } = await import(
-  '../scripts/modules/journal-links.js'
-);
+const { journalLinkTokens, journalPageToMarkdown, restoreJournalLinks } =
+  await import('../scripts/modules/journal-links.js');
 const { Utils } = await import('../scripts/modules/utils.js');
 
 const scene = '@UUID[Scene.AbCd1234EfGh5678]{Unwelcome Party}';
@@ -155,8 +154,10 @@ function withDom(t) {
 }
 
 // Send a local page to Archivist and bring the text back, as a sync does.
-function roundTrip(content, edit = (md) => md) {
-  const page = { type: 'text', text: { content, format: 1 } };
+function roundTrip(content, edit = (md) => md, format = 1) {
+  const text =
+    format === 2 ? { markdown: content, format } : { content, format };
+  const page = { type: 'text', text };
   const markdown = edit(journalPageToMarkdown(page));
   return restoreJournalLinks(page, Utils.markdownToStoredHtml(markdown));
 }
@@ -317,3 +318,93 @@ test(
     );
   }
 );
+
+const heading = '@UUID[JournalEntry.a.JournalEntryPage.b#my-heading]';
+
+test('heading links sync their label and resolve the page without the hash', (t) => {
+  const page = {
+    type: 'text',
+    text: { format: 2, markdown: `${heading}{My Heading} and ${heading}` },
+  };
+  foundry.utils.fromUuidSync = (uuid) => {
+    assert.equal(uuid, 'JournalEntry.a.JournalEntryPage.b');
+    return { name: 'Lore' };
+  };
+  t.after(() => delete foundry.utils.fromUuidSync);
+  assert.equal(journalPageToMarkdown(page), 'My Heading and Lore');
+});
+
+test(
+  'heading content links keep their hash as tokens and round trip',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    assert.equal(
+      journalLinkTokens(
+        '<p><a class="content-link" data-uuid="JournalEntry.a.JournalEntryPage.b" ' +
+          'data-hash="my-heading">My Heading</a></p>'
+      ),
+      `<p>${heading}{My Heading}</p>`
+    );
+    const restored = roundTrip(`<p>See ${heading}{My Heading}.</p>`);
+    assert.equal(restored, `<p>See ${heading}{My Heading}.</p>`);
+  }
+);
+
+test('explicit labels in Markdown journals are escaped as Markdown text', () => {
+  const page = {
+    type: 'text',
+    text: {
+      format: 2,
+      markdown:
+        '| @UUID[Scene.a]{A | B} | Second |\n| --- | --- |\n\n' +
+        '@UUID[Scene.b]{# Notes}\n\n@UUID[Actor.a]{- bullet}',
+    },
+  };
+  assert.equal(
+    journalPageToMarkdown(page),
+    '| A \\| B | Second |\n| --- | --- |\n\n\\# Notes\n\n\\- bullet'
+  );
+});
+
+test(
+  'explicit labels in Markdown journals round trip without changing structure',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      '@UUID[Scene.b]{# Notes}\n\n@UUID[Actor.a]{- bullet}',
+      undefined,
+      2
+    );
+    assert.match(restored, /<p>@UUID\[Scene\.b\]\{# Notes\}<\/p>/);
+    assert.match(restored, /<p>@UUID\[Actor\.a\]\{- bullet\}<\/p>/);
+  }
+);
+
+test('an unmatched backtick does not pair with one past a blank line', () => {
+  const markdown = `Typo \` here.\n\nMeet ${scene}.\n\nAnother \` here.`;
+  const page = { type: 'text', text: { format: 2, markdown } };
+  assert.equal(
+    journalPageToMarkdown(page),
+    'Typo ` here.\n\nMeet Unwelcome Party.\n\nAnother ` here.'
+  );
+});
+
+test('a line starting with an inline triple-backtick span is not a fence', () => {
+  const markdown = `\`\`\`code\`\`\` and ${scene}\n\nLater ${scene}`;
+  const page = { type: 'text', text: { format: 2, markdown } };
+  assert.equal(
+    journalPageToMarkdown(page),
+    '```code``` and Unwelcome Party\n\nLater Unwelcome Party'
+  );
+});
+
+test('an indented fence inside a code block does not close it', () => {
+  const markdown = ['```', '    ```', scene, '```', '', scene].join('\n');
+  const page = { type: 'text', text: { format: 2, markdown } };
+  assert.equal(
+    journalPageToMarkdown(page),
+    ['```', '    ```', scene, '```', '', 'Unwelcome Party'].join('\n')
+  );
+});
