@@ -408,3 +408,21 @@ test('an indented fence inside a code block does not close it', () => {
     ['```', '    ```', scene, '```', '', 'Unwelcome Party'].join('\n')
   );
 });
+
+test(
+  'Markdown punctuation in a label does not split the local token',
+  { skip: domSkip },
+  (t) => {
+    withDom(t);
+    const restored = roundTrip(
+      'Meet @UUID[Actor.a]{*Bob*} & co.\n\nOld news.',
+      (md) => md.replace('Old news.', 'New news.'),
+      2
+    );
+    assert.match(
+      restored,
+      /<p>Meet @UUID\[Actor\.a\]\{\*Bob\*\} &amp; co\.<\/p>/
+    );
+    assert.match(restored, /New news\./);
+  }
+);

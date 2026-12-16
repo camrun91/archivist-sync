@@ -216,10 +216,29 @@ export function journalPageToMarkdown(page) {
   return journalHtmlToMarkdown(stored, page);
 }
 
+// Render a Markdown journal's source with each @UUID token kept whole: a
+// label like {*Bob*} would otherwise be rendered as Markdown and split the
+// token across elements. Tokens stand in as private-use placeholders, apart
+// from the renderer's own \uE000-\uE004, which carry no Markdown meaning,
+// and come back as escaped text.
+function markdownToHtmlKeepingLinks(markdown) {
+  const tokens = [];
+  const guarded = markdown.replace(UUID_LINK, (token) => {
+    tokens.push(token);
+    return `\uE010${tokens.length - 1}\uE011`;
+  });
+  if (!tokens.length) return Utils.markdownToStoredHtml(markdown);
+  return Utils.markdownToStoredHtml(guarded).replace(
+    /\uE010(\d+)\uE011/g,
+    (placeholder, i) =>
+      i < tokens.length ? foundry.utils.escapeHTML(tokens[i]) : placeholder
+  );
+}
+
 export function journalPageHtml(page) {
   const stored = Utils.extractPageHtml(page);
   return Number(page?.text?.format) === 2
-    ? Utils.markdownToStoredHtml(stored)
+    ? markdownToHtmlKeepingLinks(stored)
     : stored;
 }
 
