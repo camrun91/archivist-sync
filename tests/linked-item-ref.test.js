@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-// Linked Item refs are either a legacy world Item id or a Foundry UUID.
-// Actor-owned and compendium Items are not in game.items.
-
 const catalog = {
   dropByUuid: new Map(),
   syncByUuid: new Map(),
-  worldById: new Map(),
 };
 
 globalThis.foundry = {
@@ -41,10 +37,7 @@ globalThis.game = {
   journal: { contents: [] },
   actors: { contents: [], get: () => null },
   scenes: { contents: [], get: () => null },
-  items: {
-    contents: [],
-    get: (id) => catalog.worldById.get(String(id)) || null,
-  },
+  items: { contents: [] },
 };
 globalThis.fromUuid = async (uuid) =>
   catalog.dropByUuid.get(String(uuid)) || null;
@@ -61,15 +54,6 @@ globalThis.document = {
       querySelector() {
         return null;
       },
-      appendChild(child) {
-        this.children.push(child);
-        return child;
-      },
-    };
-  },
-  createDocumentFragment() {
-    return {
-      children: [],
       appendChild(child) {
         this.children.push(child);
         return child;
@@ -158,7 +142,7 @@ function itemSheet(flags) {
   return sheet;
 }
 
-function registerItem({ uuid, id, name, img, world = false, sync = null }) {
+function registerItem({ uuid, id, name, img, sync = null }) {
   const dropped = {
     documentName: 'Item',
     id,
@@ -169,7 +153,6 @@ function registerItem({ uuid, id, name, img, world = false, sync = null }) {
   };
   catalog.dropByUuid.set(uuid, dropped);
   catalog.syncByUuid.set(uuid, sync || dropped);
-  if (world) catalog.worldById.set(id, dropped);
   return dropped;
 }
 
@@ -227,7 +210,6 @@ test('a legacy world Item id still shows the linked card and image', async () =>
     id: 'worldSword',
     name: 'Longsword',
     img: 'icons/weapons/longsword.webp',
-    world: true,
   });
   const sheet = itemSheet({
     sheetType: 'item',
@@ -245,7 +227,6 @@ test('dropping a world Item still shows that item after the sheet reloads', asyn
     id: 'worldBow',
     name: 'Shortbow',
     img: 'icons/weapons/shortbow.webp',
-    world: true,
   });
   const sheet = itemSheet({
     sheetType: 'item',
