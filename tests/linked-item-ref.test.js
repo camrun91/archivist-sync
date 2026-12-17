@@ -45,13 +45,21 @@ globalThis.ui = { notifications: { info() {}, warn() {}, error() {} } };
 globalThis.Hooks = { on() {}, callAll() {} };
 globalThis.document = {
   createElement() {
+    const image = { src: '' };
+    const openButton = {
+      addEventListener(_type, handler) {
+        this.click = handler;
+      },
+    };
     return {
       className: '',
       innerHTML: '',
       dataset: {},
       style: {},
       children: [],
-      querySelector() {
+      querySelector(selector) {
+        if (selector === 'img') return image;
+        if (selector === '[data-action="open-linked-item"]') return openButton;
         return null;
       },
       appendChild(child) {
@@ -180,6 +188,7 @@ async function observe(sheet) {
   return {
     stored: sheet.document.state.flags.foundryRefs?.items || [],
     card: cardHtml(sheet),
+    cardImage: sheet.element.cardWrap.children[0]?.querySelector('img').src,
     headerImage: context.setup.image,
     sheetImage: sheet._resolveSheetImage(sheet.document),
     uploadImage: sheet._resolveLocalImageForUpload(),
@@ -189,7 +198,7 @@ async function observe(sheet) {
 function assertShowsItem(seen, { name, img }) {
   const problems = [];
   if (!seen.card.includes(name)) problems.push(`card missing ${name}`);
-  if (!seen.card.includes(img)) problems.push(`card missing ${img}`);
+  if (seen.cardImage !== img) problems.push(`card image ${seen.cardImage}`);
   if (!seen.card.includes('data-action="open-linked-item"')) {
     problems.push('card missing Open');
   }
@@ -234,7 +243,9 @@ test('dropping a world Item still shows that item after the sheet reloads', asyn
   });
   await dropItem(sheet, 'Item.worldBow');
   const reloaded = itemSheet(sheet.document.state.flags);
-  assertShowsItem(await observe(reloaded), {
+  const seen = await observe(reloaded);
+  assert.deepEqual(seen.stored, ['worldBow']);
+  assertShowsItem(seen, {
     name: 'Shortbow',
     img: 'icons/weapons/shortbow.webp',
   });
@@ -259,9 +270,9 @@ test('dropping an Actor-owned Item shows that item after the sheet reloads', asy
   });
 });
 
-test('dropping a compendium Item shows the index name and image after reload', async () => {
+test('a linked compendium Item shows index data and opens its sheet after reload', async () => {
   const uuid = 'Compendium.dnd5e.equipment.Item.bagOfHolding';
-  registerItem({
+  const item = registerItem({
     uuid,
     id: 'bagOfHolding',
     name: 'Bag of Holding',
@@ -272,6 +283,8 @@ test('dropping a compendium Item shows the index name and image after reload', a
       uuid,
     },
   });
+  const renderCalls = [];
+  item.sheet.render = (force) => renderCalls.push(force);
   const sheet = itemSheet({
     sheetType: 'item',
     foundryRefs: { actors: [], items: [], scenes: [], journals: [] },
@@ -282,4 +295,8 @@ test('dropping a compendium Item shows the index name and image after reload', a
     name: 'Bag of Holding',
     img: 'icons/containers/bag.webp',
   });
+  const card = reloaded.element.cardWrap.children[0];
+  const openButton = card.querySelector('[data-action="open-linked-item"]');
+  await openButton.click({ preventDefault() {} });
+  assert.deepEqual(renderCalls, [true]);
 });

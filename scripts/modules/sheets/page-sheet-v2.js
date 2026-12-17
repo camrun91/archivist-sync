@@ -707,7 +707,10 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
                   scenes: [],
                   journals: [],
                 };
-                flags.foundryRefs.items = [doc.uuid];
+                // Sync's description projection looks up world Items by ID.
+                flags.foundryRefs.items = [
+                  doc.uuid === `Item.${doc.id}` ? doc.id : doc.uuid,
+                ];
                 await this.document.setFlag(
                   CONFIG.MODULE_ID,
                   'archivist',
@@ -1909,7 +1912,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
             const img = itm.img || 'icons/svg/item-bag.svg';
             const card = document.createElement('div');
             card.className = 'mini-card';
-            card.innerHTML = `<img src="${img}" alt=""/><span class="name">${foundry.utils.escapeHTML(itm.name)}</span><span class="actions"><button type="button" data-action="open-linked-item" title="Open"><i class="fas fa-external-link-alt"></i></button><button type="button" data-action="unlink-linked-item" title="Unlink"><i class="fas fa-unlink"></i></button></span>`;
+            card.innerHTML = `<img alt=""/><span class="name">${foundry.utils.escapeHTML(itm.name)}</span><span class="actions"><button type="button" data-action="open-linked-item" title="Open"><i class="fas fa-external-link-alt"></i></button><button type="button" data-action="unlink-linked-item" title="Unlink"><i class="fas fa-unlink"></i></button></span>`;
+            card.querySelector('img').src = img;
             itemWrap.appendChild(card);
             const openBtn = card.querySelector(
               '[data-action="open-linked-item"]'
@@ -1918,9 +1922,22 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
               '[data-action="unlink-linked-item"]'
             );
             if (openBtn)
-              openBtn.addEventListener('click', (ev) => {
+              openBtn.addEventListener('click', async (ev) => {
                 ev.preventDefault();
-                itm.sheet?.render?.(true);
+                try {
+                  let sheet = itm.sheet;
+                  if (!sheet && String(itemRef).startsWith('Compendium.')) {
+                    const item = await fromUuid(itemRef);
+                    if (item?.documentName === 'Item') sheet = item.sheet;
+                  }
+                  if (sheet) {
+                    sheet.render(true);
+                    return;
+                  }
+                } catch (error) {
+                  console.warn('[Archivist Sync][V2] Item open failed', error);
+                }
+                ui.notifications?.warn?.('The linked Item could not be opened.');
               });
             if (unlinkBtn)
               unlinkBtn.addEventListener('click', async (ev) => {
