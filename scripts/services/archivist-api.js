@@ -18,10 +18,25 @@ export class ArchivistApiService {
   /**
    * Sanitize a text field to Markdown (convert HTML if needed).
    * @param {any} value
+   * @param {{ markdown?: boolean }} [opts] markdown: the caller already
+   *   converted this text (see `Utils.markMarkdownPayload`)
    * @returns {string}
    */
-  _sanitizeText(value) {
+  _sanitizeText(value, opts = {}) {
     try {
+      // The single HTML-to-Markdown boundary for payloads: text a caller
+      // already converted is not parsed again, so its character references
+      // and escaped table pipes reach Archivist unchanged. Active content
+      // (`<script>`, `<iframe>`, ...) is still stripped either way.
+      const convert = opts.markdown
+        ? Utils.isActiveHtml(value)
+        : Utils.isHtmlToConvert(value);
+      if (!convert) {
+        return String(value ?? '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
       return Utils.toMarkdownIfHtml?.(value) ?? '';
     } catch (_) {
       return String(value ?? '');
@@ -58,17 +73,20 @@ export class ArchivistApiService {
    */
   _normalizePayload(payload, opts = {}) {
     const p = payload ? { ...payload } : {};
+    // Set by Utils.markMarkdownPayload; a symbol key, so never serialized.
+    const text = { markdown: p[Utils.MARKDOWN_PAYLOAD] === true };
+    delete p[Utils.MARKDOWN_PAYLOAD];
     if ('description' in p) {
-      p.description = this._sanitizeText(p.description);
+      p.description = this._sanitizeText(p.description, text);
       if (opts.stripImageFromDescription) {
         p.description = this._stripLeadingImage(p.description);
       }
     }
     if ('summary' in p) {
-      p.summary = this._sanitizeText(p.summary);
+      p.summary = this._sanitizeText(p.summary, text);
     }
     if ('content' in p) {
-      p.content = this._sanitizeText(p.content);
+      p.content = this._sanitizeText(p.content, text);
     }
     if ('title' in p && typeof p.title === 'string') {
       p.title = String(p.title);
@@ -207,14 +225,13 @@ export class ArchivistApiService {
    * Internal fetch helper
    * @param {string} apiKey
    * @param {string} path - path starting with '/'
-   * @param {RequestInit} options
+   * @param {RequestInit & { rawResponse?: boolean, maxRetries?: number }} options
    * @returns {Promise<any>}
    */
-  async _request(apiKey, path, options = {}) {
+  async _request(apiKey, path, { rawResponse = false, maxRetries = 10, ...options } = {}) {
     const headers = this._createHeaders(apiKey, options);
     const url = `${this.baseUrl}${path}`;
     let attempt = 0;
-    const maxRetries = 10;
 
     // Simple client-side throttle for write-heavy operations
     const method = String(options?.method || 'GET').toUpperCase();
@@ -282,7 +299,9 @@ export class ArchivistApiService {
 
         // Handle successful responses (non-429)
         if (response.status !== 429) {
-          return this._handleResponse(response);
+          return rawResponse && response.ok
+            ? response
+            : this._handleResponse(response);
         }
 
         // 429 handling with exponential backoff and jitter; respect Retry-After
@@ -895,6 +914,54 @@ export class ArchivistApiService {
         message: error.message || 'Failed to list locations',
       };
     }
+  }
+
+  /** List the maps available to this key for the selected campaign. */
+  async listMaps(apiKey, campaignId) {
+    const signal = AbortSignal.timeout(30_000);
+    const query = new URLSearchParams({ campaign_id: campaignId, size: '100' });
+    const maps = new Map();
+    for (let page = 1; ; page++) {
+      query.set('page', String(page));
+      const result = await this._request(apiKey, `/maps?${query}`, {
+        signal,
+        redirect: 'error',
+      });
+      if (!Array.isArray(result.data)) throw new Error('Invalid map list.');
+      for (const map of result.data) {
+        if (map.id && map.campaign_id === campaignId) maps.set(map.id, map);
+      }
+      if (page >= result.pages || result.data.length < 100) break;
+    }
+    return [...maps.values()];
+  }
+
+  async listMapPerspectives(apiKey, campaignId) {
+    const query = new URLSearchParams({ campaign_id: campaignId });
+    const result = await this._request(apiKey, `/maps/perspectives?${query}`, {
+      signal: AbortSignal.timeout(8_000),
+      redirect: 'error',
+      maxRetries: 0,
+    });
+    return Array.isArray(result?.players) ? result.players : [];
+  }
+
+  /** Download the selected rendition with the same API key as map metadata. */
+  async fetchMapImage(apiKey, mapId, options) {
+    const query = new URLSearchParams(options);
+    const response = await this._request(
+      apiKey,
+      `/maps/${encodeURIComponent(mapId)}/image?${query}`,
+      {
+        signal: AbortSignal.timeout(60_000),
+        redirect: 'error',
+        rawResponse: true,
+      }
+    );
+    if (response.headers.get('content-type')?.split(';')[0] !== 'image/png') {
+      throw new Error('Archivist did not return a PNG image.');
+    }
+    return response.blob();
   }
 
   /**

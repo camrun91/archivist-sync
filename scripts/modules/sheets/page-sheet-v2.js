@@ -7,6 +7,11 @@ import {
   setLocationParent,
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
+import {
+  journalHtmlToMarkdown,
+  journalLinkTokens,
+  markdownToHtmlKeepingLinks,
+} from '../journal-links.js';
 
 const V2 = foundry.applications.api;
 
@@ -118,13 +123,36 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         else if (st === 'faction') image = 'icons/svg/village.svg';
       }
     } catch (_) {}
-    const htmlContent = this._getInfoHtml(page);
-    const rawContent = page?.text?.content || '';
+    let htmlContent = this._getInfoHtml(page);
+    const rawContent =
+      sheetType === 'journal'
+        ? journalLinkTokens(htmlContent)
+        : page?.text?.content || '';
     const pageUuid = page?.uuid || '';
     const gmNotes = String(flags.gmNotes || '').trim();
     const isGM = game.user?.isGM || false;
     // Edit mode controls whether info/title are editable
     this._editingInfo = !!this._editMode;
+    if (sheetType === 'journal' && !this._editingInfo) {
+      const textEditor =
+        foundry.applications.ux?.TextEditor?.implementation ||
+        globalThis.TextEditor;
+      if (textEditor?.enrichHTML) {
+        try {
+          htmlContent = await textEditor.enrichHTML(rawContent, {
+            relativeTo: page,
+            secrets: page?.isOwner ?? isGM,
+            documents: true,
+            embeds: false,
+            rolls: false,
+            links: false,
+            custom: false,
+          });
+        } catch (error) {
+          console.warn('[Archivist Sync] Unable to enrich journal links', error);
+        }
+      }
+    }
     // Recap/session date support
     let sessionDate = '';
     let sessionDateFormatted = '';
@@ -928,6 +956,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         }
       }
       if (infoPage && htmlRead) {
+        if (sheetType === 'journal') html = journalLinkTokens(html);
         const fmt = Number(infoPage?.text?.format ?? 0);
         console.log('[Archivist V2 Sheet] Updating page content');
         if (fmt === 2) {
@@ -1057,7 +1086,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         }
       } else if (sheetType === 'recap' || sheetType === 'session') {
         console.log('[Archivist V2 Sheet] Syncing Recap/Session to API');
-        const payload = { title: nameNow };
+        // The summary is converted here, so the API layer must not parse the
+        // Markdown as HTML again.
+        const payload = Utils.markMarkdownPayload({ title: nameNow });
         // Only include summary if we actually read editor content this cycle
         if (htmlRead) payload.summary = Utils.toMarkdownIfHtml(String(html || ''));
         if (sessionDate) {
@@ -1133,12 +1164,14 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         }
       } else if (sheetType === 'journal') {
         console.log('[Archivist V2 Sheet] Syncing Journal to API');
-        const payload = {
+        // The content is converted here, so the API layer must not parse the
+        // Markdown as HTML again.
+        const payload = Utils.markMarkdownPayload({
           id: archivistId,
           title: nameNow,
-        };
+        });
         if (htmlRead) {
-          payload.content = Utils.toMarkdownIfHtml(String(html || ''));
+          payload.content = journalHtmlToMarkdown(html, infoPage);
         }
         result = await archivistApi.updateJournal(apiKey, payload);
         if (result && !result.success && result.isDescriptionTooLong) {
@@ -1380,8 +1413,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           const mdTrim = (md || '').trim();
           const mdLooksHtml = mdTrim.startsWith('<') && mdTrim.includes('>');
           if (mdLooksHtml) return mdTrim;
-          // Convert Markdown to HTML for display
-          const html = Utils.markdownToStoredHtml(md);
+          // Convert Markdown to HTML for display, keeping @UUID tokens whole
+          const html = markdownToHtmlKeepingLinks(md);
           console.log(
             `[Sheet] Converted markdown to HTML, length:`,
             html.length
@@ -1409,7 +1442,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           const mdTrim = (md || '').trim();
           const mdLooksHtml = mdTrim.startsWith('<') && mdTrim.includes('>');
           if (mdLooksHtml) return mdTrim;
-          const html = Utils.markdownToStoredHtml(md);
+          const html = markdownToHtmlKeepingLinks(md);
           console.log(
             `[Sheet] Converted markdown to HTML, length:`,
             html.length
