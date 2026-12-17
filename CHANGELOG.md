@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Archivist Sync styles no longer change other modules' windows. For
+  example, the Call of Cthulhu 7e Investigator Creation Wizard now sizes its
+  panels correctly while the module is enabled (#65).
+
 ## [2.2.0] - 2026-12-15
 
 ### Added
