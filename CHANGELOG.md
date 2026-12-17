@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-17
+
 ### Fixed
+- Linked Item on an Archivist Item sheet now shows an Item dropped from an
+  Actor or a compendium, and uses that Item's image. A world Item still stores
+  its directory id, so Sync can project its description. Open loads a
+  compendium Item that is not already in memory (#70).
 - Archivist Sync styles no longer change other modules' windows. For
   example, the Call of Cthulhu 7e Investigator Creation Wizard now sizes its
   panels correctly while the module is enabled (#65).
