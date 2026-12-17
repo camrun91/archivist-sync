@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-15
+
+### Added
+- GMs can create a Foundry v14 Scene from an Archivist map or replace the
+  background of a selected Scene Level while keeping existing Scene dimensions,
+  grid, walls, and tokens.
+- Map exports support overlays, fog, and calibrated grids. Foundry stores a
+  local copy of the imported PNG, and private exports require confirmation.
+
 ### Fixed
 - Journal tables keep their rows and columns in both sync directions: when
   imported or updated from Archivist in Foundry, and when a Foundry journal
