@@ -1,6 +1,6 @@
 /* Sync Dialog Styles */
 
-.sync-dialog-content {
+.sync-dialog .sync-dialog-content {
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -11,14 +11,14 @@
 
 /* Toolbar */
 
-.sync-toolbar {
+.sync-dialog .sync-toolbar {
     display: flex;
     align-items: center;
     justify-content: flex-start;
     padding-bottom: 8px;
 }
 
-.sync-toolbar .icon-btn {
+.sync-dialog .sync-toolbar .icon-btn {
     width: 36px;
     height: 36px;
     padding: 0;
@@ -32,28 +32,23 @@
     transition: all 0.2s;
 }
 
-.sync-toolbar .icon-btn:hover:not(:disabled) {
+.sync-dialog .sync-toolbar .icon-btn:hover:not(:disabled) {
     background: var(--arch-bg-alt);
     border-color: var(--arch-accent);
 }
 
-.sync-toolbar .icon-btn:disabled {
+.sync-dialog .sync-toolbar .icon-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
 }
 
-.sync-toolbar .icon-btn.spinning i {
-    animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
+.sync-dialog .sync-toolbar .icon-btn.spinning i {
+    animation: archivist-sync-spin 1s linear infinite;
 }
 
 /* Loading */
 
-.loading-panel {
+.sync-dialog .loading-panel {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -63,35 +58,35 @@
     color: var(--arch-text);
 }
 
-.loading-spinner {
+.sync-dialog .loading-spinner {
     width: 24px;
     height: 24px;
     border: 3px solid var(--arch-border);
     border-top-color: var(--arch-accent);
     border-radius: 50%;
-    animation: spin 1s linear infinite;
+    animation: archivist-sync-spin 1s linear infinite;
 }
 
-.sync-progress-text {
+.sync-dialog .sync-progress-text {
     font-weight: 600;
     font-size: 15px;
 }
 
-.sync-progress-detail {
+.sync-dialog .sync-progress-detail {
     font-size: 13px;
     opacity: 0.7;
 }
 
 /* Panels */
 
-.panel {
+.sync-dialog .panel {
     display: flex;
     flex-direction: column;
     gap: 12px;
     flex: 0 0 auto;
 }
 
-.panel-header {
+.sync-dialog .panel-header {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
@@ -99,26 +94,25 @@
     flex-wrap: wrap;
 }
 
-.panel-title-group {
+.sync-dialog .panel-title-group {
     display: flex;
     flex-direction: column;
     gap: 2px;
 }
 
-.panel-header h3 {
+.sync-dialog .panel-header h3 {
     margin: 0;
     font-size: 16px;
     font-weight: 600;
 }
 
-.panel-subtitle {
+.sync-dialog .panel-subtitle {
     margin: 0;
     font-size: 12px;
-    color: var(--arch-text-muted, #999);
     line-height: 1.4;
 }
 
-.panel-header .bulk {
+.sync-dialog .panel-header .bulk {
     display: flex;
     gap: 8px;
     flex-shrink: 0;
@@ -126,21 +120,21 @@
 
 /* Tables */
 
-.table-wrap {
+.sync-dialog .table-wrap {
     overflow: visible;
     border: 1px solid var(--arch-border);
     border-radius: 4px;
 }
 
-.diff-table,
-.import-table {
+.sync-dialog .diff-table,
+.sync-dialog .import-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 14px;
 }
 
-.diff-table thead,
-.import-table thead {
+.sync-dialog .diff-table thead,
+.sync-dialog .import-table thead {
     position: sticky;
     top: 0;
     background: var(--arch-panel);
@@ -148,8 +142,8 @@
     border-bottom: 2px solid var(--arch-border);
 }
 
-.diff-table th,
-.import-table th {
+.sync-dialog .diff-table th,
+.sync-dialog .import-table th {
     padding: 10px 8px;
     text-align: left;
     font-weight: 600;
@@ -157,33 +151,33 @@
     border-bottom: 2px solid var(--arch-border);
 }
 
-.diff-table td,
-.import-table td {
+.sync-dialog .diff-table td,
+.sync-dialog .import-table td {
     padding: 10px 8px;
     border-bottom: 1px solid var(--arch-border);
     color: var(--arch-text);
 }
 
-.diff-table tbody tr,
-.import-table tbody tr {
+.sync-dialog .diff-table tbody tr,
+.sync-dialog .import-table tbody tr {
     transition: background 0.15s;
     background: var(--arch-panel);
 }
 
-.diff-table tbody tr:hover,
-.import-table tbody tr:hover {
+.sync-dialog .diff-table tbody tr:hover,
+.sync-dialog .import-table tbody tr:hover {
     background: var(--arch-bg-alt);
 }
 
-.diff-table tbody tr.selected,
-.import-table tbody tr.selected {
+.sync-dialog .diff-table tbody tr.selected,
+.sync-dialog .import-table tbody tr.selected {
     background: rgba(255, 176, 32, 0.1);
 }
 
 /* Column sizing */
 
-.col-checkbox { width: 40px; }
-.col-type { width: 120px; }
+.sync-dialog .col-checkbox{ width: 40px; }
+.sync-dialog .col-type{ width: 120px; }
 
 .sync-dialog th.sortable-header {
     cursor: pointer;
@@ -222,41 +216,38 @@
     opacity: 0.5;
 }
 
-.col-indicator { width: 80px; text-align: center; }
-.col-create-new { width: 140px; text-align: center; }
-.cell-center { text-align: center; }
+.sync-dialog .col-indicator{ width: 80px; text-align: center; }
+.sync-dialog .col-create-new{ width: 140px; text-align: center; }
+.sync-dialog .cell-center{ text-align: center; }
 
-.sync-check-icon {
-    color: var(--arch-success);
-}
 
 /* Delete rows */
 
-.diff-table tbody tr.sync-deleted-row {
+.sync-dialog .diff-table tbody tr.sync-deleted-row {
     background: rgba(197, 48, 48, 0.08);
     opacity: 1;
 }
 
-.diff-table tbody tr.sync-deleted-row:hover {
+.sync-dialog .diff-table tbody tr.sync-deleted-row:hover {
     background: rgba(197, 48, 48, 0.15);
 }
 
-.diff-table tbody tr.sync-deleted-row td {
+.sync-dialog .diff-table tbody tr.sync-deleted-row td {
     color: var(--arch-danger, #c53030);
 }
 
-.diff-table tbody tr.sync-deleted-row .badge.danger {
+.sync-dialog .diff-table tbody tr.sync-deleted-row .badge.danger {
     background: var(--arch-danger, #c53030);
     color: white;
 }
 
-.diff-table tbody tr.sync-deleted-row .badge.danger i {
+.sync-dialog .diff-table tbody tr.sync-deleted-row .badge.danger i {
     margin-right: 3px;
 }
 
 /* Badges */
 
-.diff-table .badge {
+.sync-dialog .diff-table .badge {
     display: inline-block;
     padding: 2px 6px;
     font-size: 11px;
@@ -269,48 +260,47 @@
 
 /* Checkboxes */
 
-.diff-table input[type="checkbox"],
-.import-table input[type="checkbox"] {
+.sync-dialog .diff-table input[type="checkbox"],
+.sync-dialog .import-table input[type="checkbox"] {
     cursor: pointer;
 }
 
-.import-table input[type="checkbox"]:disabled {
+.sync-dialog .import-table input[type="checkbox"]:disabled {
     cursor: not-allowed;
     opacity: 0.3;
 }
 
-.core-toggle-label {
+.sync-dialog .core-toggle-label {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
     cursor: pointer;
 }
 
-.core-toggle-label span {
+.sync-dialog .core-toggle-label span {
     text-transform: capitalize;
 }
 
 /* Empty states */
 
-.sync-empty-state {
+.sync-dialog .sync-empty-state {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 20px 16px;
     border: 1px dashed var(--arch-border);
     border-radius: 4px;
-    color: var(--arch-text-muted, #999);
     font-size: 13px;
 }
 
-.sync-empty-state i {
+.sync-dialog .sync-empty-state i {
     font-size: 18px;
     color: var(--arch-success, #48bb78);
 }
 
 /* Footer */
 
-.sync-footer {
+.sync-dialog .sync-footer {
     display: flex;
     gap: 8px;
     justify-content: flex-end;
@@ -318,7 +308,7 @@
     border-top: 1px solid var(--arch-border);
 }
 
-.sync-footer button {
+.sync-dialog .sync-footer button {
     padding: 8px 20px;
     font-size: 14px;
     font-weight: 500;
@@ -328,32 +318,32 @@
     border: 1px solid var(--arch-border);
 }
 
-.sync-footer button.primary {
+.sync-dialog .sync-footer button.primary {
     background: var(--arch-accent, #ffb020);
     color: #1a1a1a;
     border-color: var(--arch-accent, #ffb020);
 }
 
-.sync-footer button.primary:hover:not(:disabled) {
+.sync-dialog .sync-footer button.primary:hover:not(:disabled) {
     filter: brightness(1.1);
 }
 
-.sync-footer button.primary:disabled {
+.sync-dialog .sync-footer button.primary:disabled {
     opacity: 0.5;
     cursor: not-allowed;
     filter: none;
 }
 
-.sync-footer button.primary i {
+.sync-dialog .sync-footer button.primary i {
     margin-right: 6px;
 }
 
-.sync-footer button.secondary {
+.sync-dialog .sync-footer button.secondary {
     background: var(--arch-panel);
     color: var(--arch-text);
 }
 
-.sync-footer button.secondary:hover {
+.sync-dialog .sync-footer button.secondary:hover {
     background: var(--arch-bg-alt);
     border-color: var(--arch-accent);
 }
