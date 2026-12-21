@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Pathfinder 2e and Starfinder 2e PC exports combine visible biography fields into
   one description. NPC exports include both the blurb and public notes.
+- Hidden PC biography sections no longer export. These systems hide every section
+  except Appearance by default, so a PC's backstory exports only after you make it
+  visible on the character sheet.
 - Incoming Archivist descriptions go to Pathfinder 2e and Starfinder 2e NPC private
   notes by default.
 
@@ -24,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In PF2e and SF2e, party, hazard, loot, and vehicle Actors now sync their
   description to and from `system.details.description`. Actor reads no longer
   check the nonexistent `system.details.notes.description` field.
-- Outbound sync, including live Actor edits, excludes GM descriptions,
-  unidentified item data, private notes, and hidden PC biography fields.
+- Outbound sync, including live Actor edits, excludes GM descriptions, NPC private
+  notes, and hidden PC biography fields.
 
 ## [2.2.1] - 2026-12-17
 

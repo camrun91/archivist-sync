@@ -228,7 +228,6 @@ export class Utils {
         'system.details.description',
         'system.details.publicNotes',
         'system.description',
-        'flags.core.summary',
       ];
     }
 

@@ -92,6 +92,20 @@ test('PF2e PC visibility hides appearance, backstory, personality, and campaign 
   }
 });
 
+test('PF2e PCs with the default visibility export only their appearance', () => {
+  // Defaults from the PF2e system's template.json.
+  const visibility = {
+    appearance: true,
+    backstory: false,
+    personality: false,
+    campaign: false,
+  };
+  assert.equal(
+    Utils.readActorDescription(pc({ ...fullBiography, visibility })),
+    '## Appearance\n\nGreen cloak.'
+  );
+});
+
 test('PF2e PC visibility can hide one field within a visible group', () => {
   const actor = pc({
     allies: 'The lighthouse keeper.',
