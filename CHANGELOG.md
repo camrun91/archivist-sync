@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Edits to a linked Foundry Actor’s description sync back to its Archivist
+  character after a one-second pause. Descriptions projected from Archivist
+  do not trigger a write back.
+
 ## [2.2.1] - 2026-12-17
 
 ### Fixed

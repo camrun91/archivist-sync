@@ -13,6 +13,7 @@ import { registerMapSceneSync } from './modules/map-scene-sync.js';
 import { archivistApi } from './services/archivist-api.js';
 import { Utils } from './modules/utils.js';
 import { journalPageToMarkdown } from './modules/journal-links.js';
+import { createActorDescriptionPusher } from './modules/realtime-actor-push.js';
 import { linkIndexer } from './modules/links/indexer.js';
 import { AskChatWindow } from './dialogs/ask-chat-window.js';
 import { ensureChatSlot } from './sidebar/ask-chat-tab.js';
@@ -994,6 +995,12 @@ function installRealtimeSyncListeners() {
 
   const toCharacterPayload = (actor) =>
     Utils.toApiCharacterPayload(actor, worldId);
+  const actorDescriptionPusher = createActorDescriptionPusher({
+    settingsManager,
+    archivistApi,
+    Utils,
+    ui,
+  });
   const toFactionPayload = (page) => {
     const name = page?.name || 'Faction';
     const html = Utils.extractPageHtml(page);
@@ -1158,17 +1165,10 @@ function installRealtimeSyncListeners() {
     }
   });
 
-  // Update
-  Hooks.on('updateActor', async (doc, changes) => {
+  // Process projection markers even while the API key is unavailable.
+  globalThis.Hooks.on('updateActor', async (doc, changes) => {
     try {
-      // Always-on realtime rules; respect suppression during bulk ops
-      if (
-        !settingsManager.isRealtimeSyncEnabled?.() ||
-        settingsManager.isRealtimeSyncSuppressed?.()
-      )
-        return;
-      // Do not PATCH Archivist Characters from Foundry actor updates
-      return;
+      await actorDescriptionPusher.handleUpdate(doc, changes);
     } catch (e) {
       console.warn('[RTS] updateActor failed', e);
     }

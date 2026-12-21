@@ -2,7 +2,7 @@ import { AdapterRegistry } from './adapter-registry.js';
 import { mergeArchivistSection, mergeArchivistPlainSection } from './merge.js';
 import { CONFIG } from '../config.js';
 
-function defaultHeuristics(doc) {
+function defaultHeuristics() {
   return [
     { path: 'system.description.value', weight: 90, html: true },
     { path: 'system.details.description', weight: 85, html: true },
@@ -40,9 +40,10 @@ const MAX_SCHEMA_DEPTH = 3;
  * below the registered adapters so an explicit adapter always wins.
  *
  * @param {ClientDocument} doc
+ * @param {boolean} silent
  * @returns {{ path: string, weight: number, html: boolean }[]}
  */
-function schemaHeuristics(doc) {
+function schemaHeuristics(doc, silent) {
   const out = [];
   try {
     const fields = foundry?.data?.fields;
@@ -94,7 +95,7 @@ function schemaHeuristics(doc) {
 
     walk(schema, '', 0);
     out.sort((a, b) => b.weight - a.weight);
-    if (out.length) {
+    if (!silent && out.length) {
       console.log('[Projection] Schema-derived candidates', {
         system: game?.system?.id,
         docType: doc?.documentName,
@@ -166,19 +167,22 @@ function pickBest(doc, candidates) {
 
 /**
  * @param {ClientDocument} doc
+ * @param {{silent?: boolean}} [options] - suppress routine logs and missing-slot warnings
  * @returns {Promise<{kind:'field', path:string, html:boolean} | {kind:'journal', entry: JournalEntry}>}
  */
-export async function pickDescriptionSlot(doc) {
+export async function pickDescriptionSlot(doc, { silent = false } = {}) {
   try {
     const docType = doc?.documentName;
     const systemId = String(game?.system?.id || '').toLowerCase();
     const actorType = docType === 'Actor' ? String(doc?.type || '') : undefined;
-    console.log('[Projection] pickDescriptionSlot for', {
-      docType,
-      name: doc?.name,
-      systemId,
-      actorType,
-    });
+    if (!silent) {
+      console.log('[Projection] pickDescriptionSlot for', {
+        docType,
+        name: doc?.name,
+        systemId,
+        actorType,
+      });
+    }
 
     // Dynamic front-of-queue candidates when we can infer subtype
     /** @type {{ path: string, weight: number, html?: boolean }[]} */
@@ -199,28 +203,28 @@ export async function pickDescriptionSlot(doc) {
       }
     }
 
-    const reg = AdapterRegistry.getCandidates(docType) || [];
+    const reg = AdapterRegistry.getCandidates(docType, { silent }) || [];
     const declared = dynamic.length
       ? [...dynamic, ...reg]
       : reg.length
         ? reg
-        : defaultHeuristics(doc);
-    if (!declared.length) {
+        : defaultHeuristics();
+    if (!silent && !declared.length) {
       console.warn('[Projection] No candidates; using default heuristics only');
     }
 
     // Tier 1 is the registered adapter (or the dnd5e-shaped defaults); tier 2 is
     // whatever the document's own schema offers. Tier 1 is scored on its own
     // first, so adding the probe cannot change which slot dnd5e/pf2e resolve to.
-    for (const tier of [declared, schemaHeuristics(doc)]) {
+    for (const tier of [declared, schemaHeuristics(doc, silent)]) {
       const best = pickBest(doc, tier);
       if (best) {
-        console.log('[Projection] Selected slot', best);
+        if (!silent) console.log('[Projection] Selected slot', best);
         return { kind: 'field', path: best.path, html: best.html };
       }
     }
 
-    warnNoSlot(doc);
+    if (!silent) warnNoSlot(doc);
     return { kind: 'none' };
   } catch (e) {
     console.warn('[Projection] pickDescriptionSlot error:', e);
