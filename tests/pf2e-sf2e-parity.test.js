@@ -80,12 +80,12 @@ for (const sid of SYSTEMS) {
     const paths = AdapterRegistry.getCandidates('Actor').map((c) => c.path);
     assert.deepEqual(paths.slice(0, 3), [
       'system.details.biography.backstory',
-      'system.details.publicNotes',
+      'system.details.privateNotes',
       'system.details.description',
     ]);
     const candidates = AdapterRegistry.getCandidates('Actor');
     const backIdx = paths.indexOf('system.details.biography.backstory');
-    const notesIdx = paths.indexOf('system.details.publicNotes');
+    const notesIdx = paths.indexOf('system.details.privateNotes');
     const descIdx = paths.indexOf('system.details.description');
     assert.ok(backIdx >= 0 && notesIdx >= 0 && descIdx >= 0);
     assert.ok(backIdx < descIdx);
@@ -114,12 +114,12 @@ for (const sid of SYSTEMS) {
     });
   });
 
-  test(`${sid}: npc projects into publicNotes`, async () => {
+  test(`${sid}: npc projects into privateNotes`, async () => {
     useSystem(sid);
     const slot = await SlotResolver.pickDescriptionSlot(realistic.npc());
     assert.deepEqual(slot, {
       kind: 'field',
-      path: 'system.details.publicNotes',
+      path: 'system.details.privateNotes',
       html: true,
     });
   });
@@ -173,15 +173,13 @@ for (const sid of SYSTEMS) {
     });
   }
 
-  test(`${sid}: character reads and writes biography.backstory`, async () => {
+  test(`${sid}: character reads the biography and writes backstory`, async () => {
     useSystem(sid);
     const doc = realistic.character('Grew up in Absalom');
-    assert.deepEqual(Utils.getActorDescriptionReadPaths(doc), [
-      'system.details.biography.backstory',
-      'system.details.publicNotes',
-      'system.description.value',
-    ]);
-    assert.equal(Utils.readActorDescription(doc), 'Grew up in Absalom');
+    assert.equal(
+      Utils.readActorDescription(doc),
+      '## Backstory\n\nGrew up in Absalom'
+    );
     assert.equal(
       Utils.getActorDescriptionWritePath(doc),
       'system.details.biography.backstory'
@@ -194,22 +192,23 @@ for (const sid of SYSTEMS) {
     ]);
   });
 
-  test(`${sid}: npc reads and writes publicNotes`, async () => {
+  test(`${sid}: npc reads public fields and writes privateNotes`, async () => {
     useSystem(sid);
     const doc = realistic.npc('Runs the tavern');
     assert.deepEqual(Utils.getActorDescriptionReadPaths(doc), [
+      'system.details.blurb',
       'system.details.publicNotes',
       'system.description.value',
     ]);
     assert.equal(Utils.readActorDescription(doc), 'Runs the tavern');
     assert.equal(
       Utils.getActorDescriptionWritePath(doc),
-      'system.details.publicNotes'
+      'system.details.privateNotes'
     );
     const updates = [];
     doc.update = async (data) => updates.push(data);
     await Utils.projectActorDescription(doc, 'Barkeep');
-    assert.deepEqual(Object.keys(updates[0]), ['system.details.publicNotes']);
+    assert.deepEqual(Object.keys(updates[0]), ['system.details.privateNotes']);
   });
 
   test(`${sid}: unknown actor type falls back across PF2e prose fields`, async () => {
@@ -224,12 +223,12 @@ for (const sid of SYSTEMS) {
     assert.equal(Utils.readActorDescription(doc), 'Found in description');
     assert.equal(
       Utils.getActorDescriptionWritePath(doc),
-      'system.details.publicNotes'
+      'system.details.privateNotes'
     );
     const updates = [];
     doc.update = async (data) => updates.push(data);
     await Utils.projectActorDescription(doc, 'Unknown');
-    assert.deepEqual(Object.keys(updates[0]), ['system.details.publicNotes']);
+    assert.deepEqual(Object.keys(updates[0]), ['system.details.privateNotes']);
   });
 
   test(`${sid}: actor type matching is case-insensitive`, async () => {

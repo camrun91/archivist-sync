@@ -1,5 +1,8 @@
 import { CONFIG } from './config.js';
-import { extractArchivistSection } from './projection/merge.js';
+import {
+  extractArchivistSection,
+  hasArchivistSection,
+} from './projection/merge.js';
 
 export const DEFAULT_ACTOR_PUSH_DEBOUNCE_MS = 1000;
 
@@ -88,7 +91,8 @@ function defaultResolveDoc(doc) {
  * @param {object} deps
  * @param {object} deps.settingsManager - `isRealtimeSyncEnabled`, `isRealtimeSyncSuppressed`, `getApiKey`
  * @param {object} deps.archivistApi - `updateCharacter(apiKey, id, payload)`
- * @param {object} deps.Utils - `toMarkdownIfHtml`, `markMarkdownPayload`
+ * @param {object} deps.Utils - `toMarkdownIfHtml`, `markMarkdownPayload`, `readActorDescription`,
+ *   `getComposedDescriptionPaths`, `isRestrictedDescriptionPath`
  * @param {object} [deps.ui] - Foundry `ui` (notifications)
  * @param {(doc: object) => Promise<{kind: string, path?: string, html?: boolean}>} [deps.pickDescriptionSlot]
  * @param {(doc: object) => object | null} [deps.resolveDoc]
@@ -132,6 +136,32 @@ export function createActorDescriptionPusher(deps = {}) {
     for (const id of pending.keys()) cancel(id);
   }
 
+  /**
+   * The fields whose edits may be sent to Archivist. The projection slot can be
+   * a private field (PF2e NPC privateNotes), so it is not always one of them.
+   */
+  function outboundPaths(doc, slot) {
+    const paths = Utils.getComposedDescriptionPaths(doc) ?? [slot.path];
+    return paths.filter((path) => !Utils.isRestrictedDescriptionPath(path));
+  }
+
+  /** @returns {string|null} Markdown to send, or null to send nothing */
+  function readOutboundDescription(doc, slot) {
+    const raw = readPath(doc, slot.path);
+    if (
+      Utils.getComposedDescriptionPaths(doc) &&
+      !hasArchivistSection(raw, slot.html)
+    )
+      return Utils.readActorDescription(doc);
+    // The Archivist text sits in a field we must not send. Sending the public
+    // fields instead would overwrite the original in Archivist.
+    if (!outboundPaths(doc, slot).includes(slot.path)) return null;
+    const extracted = extractArchivistSection(raw, slot.html);
+    return slot.html
+      ? Utils.toMarkdownIfHtml(extracted)
+      : String(extracted ?? '').trim();
+  }
+
   async function sendLatestDescription(archivistId, { doc, slot }) {
     for (;;) {
       if (!realtimeActive()) return;
@@ -141,11 +171,8 @@ export function createActorDescriptionPusher(deps = {}) {
       const currentId = latestDoc?.getFlag?.(moduleId, 'archivistId');
       if (currentId !== archivistId) return;
 
-      const raw = readPath(latestDoc, slot.path);
-      const extracted = extractArchivistSection(raw, slot.html);
-      const description = slot.html
-        ? Utils.toMarkdownIfHtml(extracted)
-        : String(extracted ?? '').trim();
+      const description = readOutboundDescription(latestDoc, slot);
+      if (description === null) return;
       const genBeforeSend = generation.get(archivistId) || 0;
       const res = await archivistApi.updateCharacter(
         apiKey,
@@ -227,7 +254,8 @@ export function createActorDescriptionPusher(deps = {}) {
     if (slot?.kind !== 'field' || !slot.path) return;
     // A projection landed while the slot was resolving.
     if ((generation.get(archivistId) || 0) !== gen) return;
-    if (!hasChangedPath(changes, slot.path)) return;
+    if (!outboundPaths(doc, slot).some((path) => hasChangedPath(changes, path)))
+      return;
 
     cancel(archivistId);
     const timer = schedule(() => push(archivistId), debounceMs);

@@ -11,9 +11,9 @@ function defaultHeuristics() {
 }
 
 const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
-// The one prose field each PF2e-family actor type's data model defines.
+// Where Archivist text lands for each PF2e-family actor type.
 const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
-  ['npc', 'system.details.publicNotes'],
+  ['npc', 'system.details.privateNotes'],
   ['character', 'system.details.biography.backstory'],
   ['party', 'system.details.description'],
   ['hazard', 'system.details.description'],

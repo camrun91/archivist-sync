@@ -33,6 +33,17 @@ function findHtmlArchivistBlock(html) {
 }
 
 /**
+ * True when a projected field holds an Archivist block.
+ * @param {unknown} value - the field's current value
+ * @param {boolean} [html=true] - whether the field holds HTML or plain text
+ * @returns {boolean}
+ */
+export function hasArchivistSection(value, html = true) {
+  const current = String(value ?? '');
+  return html ? !!findHtmlArchivistBlock(current) : TEXT_BLOCK_RE.test(current);
+}
+
+/**
  * Return the inner content of the Archivist block in a projected field, or the
  * whole value when the field has no block. Pushing only the block keeps the
  * wrapper markers and any local notes around it from round-tripping back into

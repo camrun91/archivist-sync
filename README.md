@@ -98,6 +98,20 @@ The GM client automatically mirrors CRUD events and link changes to Archivist:
   linked world Actor sync to its Archivist character after a one-second pause.
   When the field contains an Archivist block, only the text inside that block
   syncs. Clearing the entire field clears the description in Archivist.
+  Pathfinder 2e and Starfinder 2e PCs and NPCs follow different rules:
+  - An edit to a visible PC biography field sends all visible biography fields,
+    and an edit to an NPC blurb or public notes sends both. Hidden biography
+    fields and NPC private notes never sync.
+  - Both systems hide every PC biography section except Appearance by default.
+    To include a section, such as Backstory, select its eye icon on the
+    Biography tab of the character sheet, then edit a visible field. Changing
+    visibility does not sync by itself. World Setup exports follow the same rule.
+  - Archivist descriptions go to the PC backstory or to NPC private notes. After
+    that, live sync sends only the Archivist block in a visible backstory. If the
+    backstory is hidden, or the Actor is an NPC, live sync sends nothing, so
+    other fields cannot replace the Archivist description.
+  - Clearing a visible PC backstory sends the remaining visible fields. Clearing
+    NPC private notes sends nothing.
 - Link/Unlink: Bidirectional link synchronization when dragging sheets or unlinking
 - Notes:
   - Runs only for GMs and only when a campaign is selected
