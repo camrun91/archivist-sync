@@ -94,6 +94,10 @@ Open the Archivist Hub from Scene Controls or the Journal directory header butto
 ### 5) Real‑Time Sync (always active)
 The GM client automatically mirrors CRUD events and link changes to Archivist:
 - Create/Update/Delete: Characters (PC/NPC), Items, Locations, Factions
+- Actor descriptions: Edits to the description field selected by projection on a
+  linked world Actor sync to its Archivist character after a one-second pause.
+  When the field contains an Archivist block, only the text inside that block
+  syncs. Clearing the entire field clears the description in Archivist.
 - Link/Unlink: Bidirectional link synchronization when dragging sheets or unlinking
 - Notes:
   - Runs only for GMs and only when a campaign is selected

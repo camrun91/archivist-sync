@@ -68,19 +68,21 @@ const registry = {
   },
 };
 
-export function getAdapter() {
+export function getAdapter({ silent = false } = {}) {
   try {
     const sid = game.system?.id || '';
-    console.log('[Projection.AdapterRegistry] getAdapter for system:', sid);
+    if (!silent)
+      console.log('[Projection.AdapterRegistry] getAdapter for system:', sid);
     return registry[sid] || null;
   } catch (_) {
     return null;
   }
 }
 
-export function getCandidates(docType) {
-  const a = getAdapter();
+export function getCandidates(docType, { silent = false } = {}) {
+  const a = getAdapter({ silent });
   const slots = a?.slots?.[docType] || null;
+  if (silent) return slots;
   if (!slots) {
     console.warn('[Projection.AdapterRegistry] No candidates for', {
       system: a?.id,
