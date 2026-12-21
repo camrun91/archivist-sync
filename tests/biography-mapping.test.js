@@ -122,7 +122,7 @@ test('PF2e PCs with no visible biography use only public fallback fields', () =>
   const biography = {
     visibility: { backstory: false },
     get backstory() {
-      assert.fail('Read hidden backstory');
+      return assert.fail('Read hidden backstory');
     },
     edicts: [null, ' ', '<p></p>'],
     value: 'Legacy biography value.',
@@ -166,19 +166,19 @@ test('PF2e NPCs fall back to public descriptions and never read restricted field
     blurb: ' ',
     publicNotes: '<p></p>',
     get privateNotes() {
-      assert.fail('Read private notes');
+      return assert.fail('Read private notes');
     },
   };
   const description = {
     value: '',
     get gm() {
-      assert.fail('Read GM description');
+      return assert.fail('Read GM description');
     },
   };
   const actor = npc(details, description);
   actor.system.identification = {
     get unidentified() {
-      assert.fail('Read unidentified description');
+      return assert.fail('Read unidentified description');
     },
   };
   assert.equal(Utils.readActorDescription(actor), '');
@@ -297,7 +297,7 @@ test('item descriptions use public text without reading GM or unidentified conte
   const description = {
     value: '',
     get gm() {
-      assert.fail('Read GM description');
+      return assert.fail('Read GM description');
     },
   };
   const item = {
@@ -305,7 +305,7 @@ test('item descriptions use public text without reading GM or unidentified conte
       description,
       identification: {
         get unidentified() {
-          assert.fail('Read unidentified description');
+          return assert.fail('Read unidentified description');
         },
       },
     },
