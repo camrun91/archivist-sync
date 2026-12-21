@@ -543,6 +543,7 @@ function setupPf2e(t, systemId, type, details) {
   const sync = setup(t, { pickDescriptionSlot: undefined, Utils });
   return {
     details,
+    sync: { ...sync, doc },
     async edit(changes) {
       await sync.handleUpdate(doc, { system: { details: changes } });
       await sync.flush();
@@ -592,11 +593,40 @@ for (const systemId of ['pf2e', 'sf2e']) {
       'Archivist text',
     ]);
 
+    // Resending the block after an unrelated edit could replace newer text.
+    assert.equal((await edit({ biography: { appearance: 'x' } })).length, 2);
+
     biography.visibility.backstory = false;
     assert.equal((await edit({ biography: { backstory: 'x' } })).length, 2);
     assert.equal((await edit({ biography: { appearance: 'x' } })).length, 2);
   });
 }
+
+test('hiding the last visible PC section before a push does not clear Archivist', async (t) => {
+  const biography = {
+    appearance: 'Green cloak.',
+    backstory: '',
+    visibility: {},
+  };
+  const { edit, sync } = setupPf2e(t, 'pf2e', 'character', { biography });
+  await sync.handleUpdate(sync.doc, {
+    system: { details: { biography: { appearance: 'x' } } },
+  });
+  assert.equal(sync.timers.size, 1);
+  Object.assign(biography.visibility, {
+    appearance: false,
+    backstory: false,
+    personality: false,
+    campaign: false,
+  });
+  await sync.flush();
+  assert.equal(sync.updateCharacter.mock.callCount(), 0);
+
+  // Clearing a field that is still visible does clear the description.
+  biography.visibility.appearance = true;
+  biography.appearance = '';
+  assert.deepEqual(await edit({ biography: { appearance: '' } }), ['']);
+});
 
 test('shows a permanent notification when Archivist rejects a long description', async (t) => {
   const api = new ArchivistApiService();
