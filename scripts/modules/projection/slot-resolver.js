@@ -155,7 +155,16 @@ function warnNoSlot(doc) {
  * @returns {{ path: string, html: boolean, score: number } | null}
  */
 function pickBest(doc, candidates) {
+  const sysId = String(game?.system?.id || '').toLowerCase();
+  const allowedDynamicPath =
+    doc?.documentName === 'Actor' && PF2E_FAMILY_SYSTEMS.has(sysId)
+      ? PF2E_ACTOR_DYNAMIC_SLOTS.get(String(doc?.type || '').toLowerCase())
+      : null;
   const viable = (candidates || [])
+    .filter((c) => {
+      const p = String(c?.path || '');
+      return p === allowedDynamicPath || !PROSE_PATH_DENY.test(p);
+    })
     .map((c) => ({
       ...c,
       val: foundry.utils.getProperty(doc, c.path),
@@ -243,7 +252,21 @@ export async function projectDescription(doc, archivistHtml) {
   const ts = Date.now();
   const op = foundry.utils?.randomID?.() || Math.random().toString(36).slice(2);
   if (slot.kind !== 'field') return { target: 'none' };
-  const current = String(foundry.utils.getProperty(doc, slot.path) ?? '');
+  const unidentifiedItem =
+    doc?.documentName === 'Item' &&
+    (doc?.isIdentified === false ||
+      String(
+        doc?.system?.identification?.status ??
+          doc?._source?.system?.identification?.status ??
+          ''
+      ).toLowerCase() === 'unidentified');
+  const current = unidentifiedItem
+    ? String(
+        doc._source
+          ? foundry.utils.getProperty(doc._source, slot.path) ?? ''
+          : ''
+      )
+    : String(foundry.utils.getProperty(doc, slot.path) ?? '');
   const next = slot.html
     ? mergeArchivistSection(current, String(archivistHtml ?? ''))
     : mergeArchivistPlainSection(current, archivistHtml);

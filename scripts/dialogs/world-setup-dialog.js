@@ -1292,7 +1292,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
               { path: 'flags.core.summary', weight: 70, html: true },
             ];
             const viable = candidates
-              .filter((c) => !Utils.isRestrictedDescriptionPath(c.path))
+              .filter(
+                (c) =>
+                  !Utils.isRestrictedDescriptionPath(c?.path) &&
+                  !Utils.isPrivateDescriptionPath(c?.path)
+              )
               .map((c) => ({
                 ...c,
                 val: foundry.utils.getProperty(doc, c.path),
@@ -1321,16 +1325,22 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           const description =
             Utils.readActorDescription(doc) ||
             (Utils.isPf2eFamily() ? '' : gatherDescription());
+          const playerName =
+            kind === 'PC' ? Utils.resolveActorPlayerName(doc) : '';
           // Already Markdown: the API layer must not parse it as HTML again.
           return Utils.markMarkdownPayload({
             character_name: String(doc?.name || ''),
             ...(description ? { description } : {}),
             ...(image ? { image } : {}),
+            ...(playerName ? { player_name: playerName } : {}),
           });
         }
         if (kind === 'Item') {
           const image = httpsOnly(doc?.img);
-          const description = gatherDescription();
+          let description = '';
+          if (!Utils.isUnidentifiedItem(doc)) {
+            description = gatherDescription() || Utils.readItemDescription(doc);
+          }
           return Utils.markMarkdownPayload({
             name: String(doc?.name || ''),
             ...(description ? { description } : {}),

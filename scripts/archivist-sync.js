@@ -982,9 +982,12 @@ function installRealtimeSyncListeners() {
     const name = item?.name || 'Item';
     const rawImg = String(item?.img || '').trim();
     const image = rawImg.startsWith('https://') ? rawImg : undefined;
+    const desc = Utils.isUnidentifiedItem(item)
+      ? undefined
+      : Utils.readItemDescription(item);
     return Utils.markMarkdownPayload({
       name,
-      description: Utils.readItemDescription(item),
+      ...(desc !== undefined ? { description: desc } : {}),
       ...(image ? { image } : {}),
       campaign_id: worldId,
     });
