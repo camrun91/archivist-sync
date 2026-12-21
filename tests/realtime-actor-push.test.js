@@ -56,6 +56,8 @@ function setup(t, overrides = {}) {
     Utils: {
       toMarkdownIfHtml,
       markMarkdownPayload: Utils.markMarkdownPayload.bind(Utils),
+      getComposedDescriptionPaths: () => null,
+      isRestrictedDescriptionPath: Utils.isRestrictedDescriptionPath,
     },
     ui: { notifications: { error: notify } },
     pickDescriptionSlot: async () => field,
@@ -467,7 +469,7 @@ test('the default resolver reads the current world Actor and drops deleted Actor
     id: 'actor-1',
     documentName: 'Actor',
     type: 'npc',
-    system: { details: { publicNotes: '<p>Road guide</p>' } },
+    system: { details: { publicNotes: 'Road guide', privateNotes: '' } },
   };
   const actors = new Map([[doc.id, doc]]);
   const getProperty = (object, path) =>
@@ -490,8 +492,10 @@ test('the default resolver reads the current world Actor and drops deleted Actor
   const log = t.mock.method(console, 'log', () => {});
   const warn = t.mock.method(console, 'warn', () => {});
 
-  const sync = setup(t, { pickDescriptionSlot: undefined });
-  const changes = { system: { details: { publicNotes: '<p>Road guide</p>' } } };
+  const sync = setup(t, { pickDescriptionSlot: undefined, Utils });
+  const changes = {
+    system: { details: { publicNotes: 'Road guide' } },
+  };
   await sync.handleUpdate(doc, changes);
   await sync.flush();
   assert.equal(
@@ -509,6 +513,90 @@ test('the default resolver reads the current world Actor and drops deleted Actor
   await sync.flush();
   assert.equal(sync.updateCharacter.mock.callCount(), 1);
 });
+
+function setupPf2e(t, systemId, type, details) {
+  const doc = {
+    ...actor(),
+    id: 'actor-1',
+    documentName: 'Actor',
+    type,
+    system: { details },
+  };
+  const getProperty = (object, path) =>
+    path.split('.').reduce((value, key) => value?.[key], object);
+  Object.assign(globalThis, {
+    game: { actors: new Map([[doc.id, doc]]), system: { id: systemId } },
+    Hooks: { on() {} },
+    foundry: {
+      utils: {
+        getProperty,
+        hasProperty: (obj, path) => getProperty(obj, path) !== undefined,
+      },
+    },
+  });
+  t.after(() => {
+    delete globalThis.game;
+    delete globalThis.Hooks;
+    delete globalThis.foundry;
+  });
+  t.mock.method(console, 'log', () => {});
+  const sync = setup(t, { pickDescriptionSlot: undefined, Utils });
+  return {
+    details,
+    async edit(changes) {
+      await sync.handleUpdate(doc, { system: { details: changes } });
+      await sync.flush();
+      return sync.updateCharacter.mock.calls.map(
+        ({ arguments: args }) => args[2].description
+      );
+    },
+  };
+}
+
+for (const systemId of ['pf2e', 'sf2e']) {
+  test(`${systemId}: NPC private notes never sync, with or without an Archivist block`, async (t) => {
+    const { details, edit } = setupPf2e(t, systemId, 'npc', {
+      blurb: 'Ferry captain',
+      publicNotes: 'Runs the ferry.',
+      privateNotes: 'Secretly a smuggler.',
+    });
+    assert.deepEqual(await edit({ privateNotes: 'Secretly a smuggler.' }), []);
+    assert.deepEqual(await edit({ blurb: 'Ferry captain' }), [
+      'Ferry captain\n\nRuns the ferry.',
+    ]);
+
+    // Archivist text lives in private notes: public edits must not replace it.
+    details.privateNotes = mergeArchivistSection('Secret', '<p>Lore</p>');
+    const { privateNotes } = details;
+    assert.equal((await edit({ privateNotes })).length, 1);
+    assert.equal((await edit({ publicNotes: 'Runs the ferry.' })).length, 1);
+  });
+
+  test(`${systemId}: PC edits sync every visible biography field and no hidden one`, async (t) => {
+    const biography = {
+      appearance: 'Green cloak.',
+      backstory: 'Raised in Otari.',
+      allies: 'A secret patron.',
+      visibility: { campaign: false },
+    };
+    const { edit } = setupPf2e(t, systemId, 'character', { biography });
+    const visible =
+      '## Appearance\n\nGreen cloak.\n\n## Backstory\n\nRaised in Otari.';
+    assert.deepEqual(await edit({ biography: { allies: 'x' } }), []);
+    assert.deepEqual(await edit({ biography: { appearance: 'x' } }), [visible]);
+
+    // Once projected, the block is the whole Archivist description.
+    biography.backstory = mergeArchivistSection('Local', 'Archivist text');
+    assert.deepEqual(await edit({ biography: { backstory: 'x' } }), [
+      visible,
+      'Archivist text',
+    ]);
+
+    biography.visibility.backstory = false;
+    assert.equal((await edit({ biography: { backstory: 'x' } })).length, 2);
+    assert.equal((await edit({ biography: { appearance: 'x' } })).length, 2);
+  });
+}
 
 test('shows a permanent notification when Archivist rejects a long description', async (t) => {
   const api = new ArchivistApiService();

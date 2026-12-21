@@ -1,5 +1,25 @@
 import { CONFIG } from './config.js';
 
+const RESTRICTED_DESCRIPTION_PATH =
+  /(^|\.)(description\.gm|identification\.unidentified|privateNotes)(\.|$)/i;
+
+const PF2E_PC_BIOGRAPHY_FIELDS = [
+  { key: 'appearance', label: 'Appearance', visibilityGroup: 'appearance' },
+  { key: 'backstory', label: 'Backstory', visibilityGroup: 'backstory' },
+  { key: 'beliefs', label: 'Beliefs', visibilityGroup: 'personality' },
+  { key: 'edicts', label: 'Edicts', visibilityGroup: 'personality' },
+  { key: 'anathema', label: 'Anathema', visibilityGroup: 'personality' },
+  { key: 'allies', label: 'Allies', visibilityGroup: 'campaign' },
+  { key: 'enemies', label: 'Enemies', visibilityGroup: 'campaign' },
+  { key: 'organizations', label: 'Organizations', visibilityGroup: 'campaign' },
+  { key: 'campaignNotes', label: 'Campaign Notes', visibilityGroup: 'campaign' },
+];
+
+const PF2E_NPC_PUBLIC_DESCRIPTION_PATHS = [
+  'system.details.blurb',
+  'system.details.publicNotes',
+];
+
 /** Daggerheart actor types whose data model exposes a bare `system.description`. */
 const DAGGERHEART_DESCRIPTION_TYPES = new Set([
   'adversary',
@@ -98,13 +118,41 @@ export class Utils {
       } catch (_) {}
       return String(path)
         .split('.')
-        .reduce((acc, k) => (acc && k in acc ? acc[k] : undefined), o);
+        .reduce((acc, k) => acc?.[k], o);
     };
     for (const p of paths) {
       const v = get(obj, p);
       if (typeof v === 'string' && v.trim()) return v;
     }
     return '';
+  }
+
+  /** True in systems that share the PF2e actor data model. */
+  static isPf2eFamily() {
+    return PF2E_FAMILY_SYSTEMS.has(this.getSystemId());
+  }
+
+  static isRestrictedDescriptionPath(path) {
+    return typeof path === 'string' && RESTRICTED_DESCRIPTION_PATH.test(path);
+  }
+
+  /**
+   * Fields combined into one outbound description, in order, for Actor types
+   * that export more than one field. PC fields hidden by
+   * `biography.visibility` are left out.
+   * @param {Actor} actor
+   * @returns {string[]|null} null when the Actor exports a single field
+   */
+  static getComposedDescriptionPaths(actor) {
+    if (!this.isPf2eFamily()) return null;
+    const actorType = String(actor?.type || '').toLowerCase();
+    if (actorType === 'npc') return [...PF2E_NPC_PUBLIC_DESCRIPTION_PATHS];
+    if (actorType !== 'character') return null;
+    const visibility = actor?.system?.details?.biography?.visibility;
+    return PF2E_PC_BIOGRAPHY_FIELDS.filter(
+      ({ key, visibilityGroup }) =>
+        visibility?.[visibilityGroup] !== false && visibility?.[key] !== false
+    ).map(({ key }) => `system.details.biography.${key}`);
   }
 
   /**
@@ -116,65 +164,75 @@ export class Utils {
     const sysId = this.getSystemId();
     const actorType = String(actor?.type || '').toLowerCase();
     const isPC = actorType === 'character';
+    let paths;
 
-    if (sysId === 'dnd5e')
-      return [
+    if (sysId === 'dnd5e') {
+      paths = [
         'system.details.biography.value',
         'system.details.biography.public',
         'system.description.value',
       ];
-
-    if (PF2E_FAMILY_SYSTEMS.has(sysId)) {
-      if (actorType === 'character')
-        return [
-          'system.details.biography.backstory',
+    } else if (this.isPf2eFamily()) {
+      if (isPC) {
+        paths = [
+          ...PF2E_PC_BIOGRAPHY_FIELDS.map(
+            ({ key }) => `system.details.biography.${key}`
+          ),
           'system.details.publicNotes',
           'system.description.value',
         ];
-      if (actorType === 'npc')
-        return ['system.details.publicNotes', 'system.description.value'];
-      if (PF2E_DESCRIPTION_TYPES.has(actorType))
-        return [
+      } else if (actorType === 'npc') {
+        paths = [
+          ...PF2E_NPC_PUBLIC_DESCRIPTION_PATHS,
+          'system.description.value',
+        ];
+      } else if (PF2E_DESCRIPTION_TYPES.has(actorType)) {
+        paths = [
           'system.details.description',
           'system.details.publicNotes',
           'system.description.value',
         ];
-      return [
-        'system.details.biography.backstory',
-        'system.details.publicNotes',
-        'system.details.description',
-        'system.description.value',
-      ];
-    }
-
-    // Daggerheart (Foundryborne): PCs keep prose under system.biography.*,
-    // while the isNPC data models (adversary, npc, environment, party) expose a
-    // bare system.description. Companions have neither; do not invent a path.
-    if (sysId === 'daggerheart') {
-      if (isPC)
-        return [
+      } else {
+        paths = [
+          'system.details.biography.backstory',
+          'system.details.publicNotes',
+          'system.details.description',
+          'system.description.value',
+        ];
+      }
+    } else if (sysId === 'daggerheart') {
+      // Daggerheart (Foundryborne): PCs keep prose under system.biography.*,
+      // while the isNPC data models (adversary, npc, environment, party) expose a
+      // bare system.description. Companions have neither; do not invent a path.
+      if (isPC) {
+        paths = [
           'system.biography.background',
           'system.biography.connections',
           'system.description',
         ];
-      if (DAGGERHEART_DESCRIPTION_TYPES.has(actorType))
-        return [
+      } else if (DAGGERHEART_DESCRIPTION_TYPES.has(actorType)) {
+        paths = [
           'system.description',
           'system.notes',
           'system.biography.background',
         ];
-      return [];
+      } else {
+        paths = [];
+      }
+    } else {
+      paths = [
+        'system.details.biography.value',
+        'system.details.biography.public',
+        'system.details.biography',
+        'system.description.value',
+        'system.details.description',
+        'system.details.publicNotes',
+        'system.description',
+        'flags.core.summary',
+      ];
     }
 
-    // Generic fallbacks
-    return [
-      'system.details.biography.value',
-      'system.details.biography.public',
-      'system.description.value',
-      'system.details.description',
-      'system.details.publicNotes',
-      'system.description',
-    ];
+    return paths.filter((path) => !this.isRestrictedDescriptionPath(path));
   }
 
   /**
@@ -188,13 +246,12 @@ export class Utils {
 
     if (sysId === 'dnd5e') return 'system.details.biography.value';
 
-    if (PF2E_FAMILY_SYSTEMS.has(sysId)) {
+    if (this.isPf2eFamily()) {
       if (actorType === 'character')
         return 'system.details.biography.backstory';
-      if (actorType === 'npc') return 'system.details.publicNotes';
       if (PF2E_DESCRIPTION_TYPES.has(actorType))
         return 'system.details.description';
-      return 'system.details.publicNotes';
+      return 'system.details.privateNotes';
     }
 
     // Daggerheart (Foundryborne). Must stay in sync with the projection adapter
@@ -218,47 +275,54 @@ export class Utils {
    * @returns {string}
    */
   static readActorDescription(actor) {
-    const sysId = this.getSystemId();
     const actorType = String(actor?.type || '').toLowerCase();
-    const paths = this.getActorDescriptionReadPaths(actor);
-    try {
-      console.log(
-        '[Utils.readActorDescription] Discovering actor description',
-        {
-          system: sysId,
-          actorId: actor?.id,
-          actorName: actor?.name,
-          actorType,
-          paths,
+    let paths = this.getActorDescriptionReadPaths(actor);
+    const composed = this.getComposedDescriptionPaths(actor);
+
+    if (composed && actorType === 'character') {
+      const biography = actor?.system?.details?.biography;
+      const sections = [];
+      for (const { key, label } of PF2E_PC_BIOGRAPHY_FIELDS) {
+        if (!composed.includes(`system.details.biography.${key}`)) continue;
+
+        const raw = biography?.[key];
+        let text = '';
+        if (Array.isArray(raw)) {
+          text = raw
+            .filter((item) => typeof item === 'string' && item.trim())
+            .map((item) => this.toMarkdownIfHtml(item.trim()))
+            .filter(Boolean)
+            .map((item) => `- ${item}`)
+            .join('\n');
+        } else if (typeof raw === 'string' && raw.trim()) {
+          text = this.toMarkdownIfHtml(raw);
         }
-      );
-    } catch (_) {}
-    const get = (o, p) => {
-      try {
-        if (foundry?.utils?.getProperty) return foundry.utils.getProperty(o, p);
-      } catch (_) {}
-      return String(p)
-        .split('.')
-        .reduce((acc, k) => (acc && k in acc ? acc[k] : undefined), o);
-    };
-    let selectedPath = null;
-    let raw = '';
-    for (const p of paths) {
-      const v = get(actor, p);
-      if (typeof v === 'string' && v.trim()) {
-        selectedPath = p;
-        raw = v;
-        break;
+        if (text) sections.push(`## ${label}\n\n${text}`);
       }
+      if (sections.length) return sections.join('\n\n');
+      paths = paths.filter(
+        (path) => !path.startsWith('system.details.biography.')
+      );
+    } else if (composed) {
+      const description = composed
+        .map((path) =>
+          this.toMarkdownIfHtml(this.pickFirstProperty(actor, [path]))
+        )
+        .filter(Boolean)
+        .join('\n\n');
+      if (description) return description;
+      paths = paths.filter((path) => !composed.includes(path));
     }
-    try {
-      console.log('[Utils.readActorDescription] Selected path', {
-        selectedPath: selectedPath || 'none',
-        length: String(raw || '').length,
-        preview: String(raw || '').slice(0, 120),
-      });
-    } catch (_) {}
-    return this.toMarkdownIfHtml(raw);
+
+    return this.toMarkdownIfHtml(this.pickFirstProperty(actor, paths));
+  }
+
+  /** Read the public Item description for outbound sync. */
+  static readItemDescription(item) {
+    const description = item?.system?.description;
+    const value =
+      typeof description === 'string' ? description : description?.value;
+    return typeof value === 'string' ? this.toMarkdownIfHtml(value) : '';
   }
 
   /**
