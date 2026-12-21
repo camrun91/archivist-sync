@@ -139,23 +139,27 @@ export function createActorDescriptionPusher(deps = {}) {
   /**
    * The fields whose edits may be sent to Archivist. The projection slot can be
    * a private field (PF2e NPC privateNotes), so it is not always one of them.
+   * Once the slot holds an Archivist block, that block is the description, so
+   * only an edit to the slot itself counts: sending anything after an edit to
+   * another field could overwrite newer or fuller text in Archivist.
    */
   function outboundPaths(doc, slot) {
-    const paths = Utils.getComposedDescriptionPaths(doc) ?? [slot.path];
+    let paths = Utils.getComposedDescriptionPaths(doc) ?? [slot.path];
+    if (hasArchivistSection(readPath(doc, slot.path), slot.html))
+      paths = paths.filter((path) => path === slot.path);
     return paths.filter((path) => !Utils.isRestrictedDescriptionPath(path));
   }
 
   /** @returns {string|null} Markdown to send, or null to send nothing */
   function readOutboundDescription(doc, slot) {
+    // Nothing sendable is not the same as an empty description.
+    if (!outboundPaths(doc, slot).length) return null;
     const raw = readPath(doc, slot.path);
     if (
       Utils.getComposedDescriptionPaths(doc) &&
       !hasArchivistSection(raw, slot.html)
     )
       return Utils.readActorDescription(doc);
-    // The Archivist text sits in a field we must not send. Sending the public
-    // fields instead would overwrite the original in Archivist.
-    if (!outboundPaths(doc, slot).includes(slot.path)) return null;
     const extracted = extractArchivistSection(raw, slot.html);
     return slot.html
       ? Utils.toMarkdownIfHtml(extracted)

@@ -107,9 +107,10 @@ The GM client automatically mirrors CRUD events and link changes to Archivist:
     Biography tab of the character sheet, then edit a visible field. Changing
     visibility does not sync by itself. World Setup exports follow the same rule.
   - Archivist descriptions go to the PC backstory or to NPC private notes. After
-    that, live sync sends only the Archivist block in a visible backstory. If the
-    backstory is hidden, or the Actor is an NPC, live sync sends nothing, so
-    other fields cannot replace the Archivist description.
+    that, live sync sends only the Archivist block in a visible backstory, and
+    only when you edit the backstory. If the backstory is hidden, or the Actor is
+    an NPC, live sync sends nothing. Edits to other fields do not sync, so they
+    cannot replace the Archivist description.
   - Clearing a visible PC backstory sends the remaining visible fields. Clearing
     NPC private notes sends nothing.
 - Link/Unlink: Bidirectional link synchronization when dragging sheets or unlinking
