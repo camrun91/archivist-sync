@@ -10,6 +10,17 @@ function defaultHeuristics() {
   ];
 }
 
+const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
+// The one prose field each PF2e-family actor type's data model defines.
+const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
+  ['npc', 'system.details.publicNotes'],
+  ['character', 'system.details.biography.backstory'],
+  ['party', 'system.details.description'],
+  ['hazard', 'system.details.description'],
+  ['loot', 'system.details.description'],
+  ['vehicle', 'system.details.description'],
+]);
+
 // Leaf field names we are willing to project prose into when a candidate is
 // discovered by schema probing.
 const PROSE_LEAF_ALLOW =
@@ -174,7 +185,8 @@ export async function pickDescriptionSlot(doc, { silent = false } = {}) {
   try {
     const docType = doc?.documentName;
     const systemId = String(game?.system?.id || '').toLowerCase();
-    const actorType = docType === 'Actor' ? String(doc?.type || '') : undefined;
+    const actorType =
+      docType === 'Actor' ? String(doc?.type || '').toLowerCase() : undefined;
     if (!silent) {
       console.log('[Projection] pickDescriptionSlot for', {
         docType,
@@ -187,20 +199,9 @@ export async function pickDescriptionSlot(doc, { silent = false } = {}) {
     // Dynamic front-of-queue candidates when we can infer subtype
     /** @type {{ path: string, weight: number, html?: boolean }[]} */
     let dynamic = [];
-    if (systemId === 'pf2e' && docType === 'Actor') {
-      if (actorType === 'npc') {
-        dynamic = [
-          { path: 'system.details.publicNotes', weight: 125, html: true },
-        ];
-      } else if (actorType === 'character') {
-        dynamic = [
-          {
-            path: 'system.details.biography.backstory',
-            weight: 125,
-            html: true,
-          },
-        ];
-      }
+    if (PF2E_FAMILY_SYSTEMS.has(systemId) && docType === 'Actor') {
+      const path = PF2E_ACTOR_DYNAMIC_SLOTS.get(actorType);
+      if (path) dynamic = [{ path, weight: 125, html: true }];
     }
 
     const reg = AdapterRegistry.getCandidates(docType, { silent }) || [];

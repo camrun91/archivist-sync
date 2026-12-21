@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   character after a one-second pause. Descriptions projected from Archivist
   do not trigger a write back.
 
+### Fixed
+- Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the
+  same fields as Pathfinder 2e.
+- In PF2e and SF2e, party, hazard, loot, and vehicle Actors now sync their
+  description to and from `system.details.description`. Actor reads no longer
+  check the nonexistent `system.details.notes.description` field.
+
 ## [2.2.1] - 2026-12-17
 
 ### Fixed

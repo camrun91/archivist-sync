@@ -8,6 +8,12 @@ const DAGGERHEART_DESCRIPTION_TYPES = new Set([
   'party',
 ]);
 
+/** Systems sharing the PF2e actor data model. */
+const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
+
+/** PF2e-family actor types whose data model exposes `system.details.description`. */
+const PF2E_DESCRIPTION_TYPES = new Set(['party', 'hazard', 'loot', 'vehicle']);
+
 /**
  * Utility functions for Archivist Sync Module
  */
@@ -108,8 +114,8 @@ export class Utils {
    */
   static getActorDescriptionReadPaths(actor) {
     const sysId = this.getSystemId();
-    const isPC = String(actor?.type || '').toLowerCase() === 'character';
-    const isNPC = String(actor?.type || '').toLowerCase() === 'npc';
+    const actorType = String(actor?.type || '').toLowerCase();
+    const isPC = actorType === 'character';
 
     if (sysId === 'dnd5e')
       return [
@@ -118,23 +124,25 @@ export class Utils {
         'system.description.value',
       ];
 
-    if (sysId === 'pf2e') {
-      if (isPC)
+    if (PF2E_FAMILY_SYSTEMS.has(sysId)) {
+      if (actorType === 'character')
         return [
           'system.details.biography.backstory',
           'system.details.publicNotes',
           'system.description.value',
         ];
-      if (isNPC)
+      if (actorType === 'npc')
+        return ['system.details.publicNotes', 'system.description.value'];
+      if (PF2E_DESCRIPTION_TYPES.has(actorType))
         return [
+          'system.details.description',
           'system.details.publicNotes',
-          'system.details.notes.description',
           'system.description.value',
         ];
       return [
         'system.details.biography.backstory',
         'system.details.publicNotes',
-        'system.details.notes.description',
+        'system.details.description',
         'system.description.value',
       ];
     }
@@ -149,11 +157,7 @@ export class Utils {
           'system.biography.connections',
           'system.description',
         ];
-      if (
-        DAGGERHEART_DESCRIPTION_TYPES.has(
-          String(actor?.type || '').toLowerCase()
-        )
-      )
+      if (DAGGERHEART_DESCRIPTION_TYPES.has(actorType))
         return [
           'system.description',
           'system.notes',
@@ -180,14 +184,16 @@ export class Utils {
    */
   static getActorDescriptionWritePath(actor) {
     const sysId = this.getSystemId();
-    const isPC = String(actor?.type || '').toLowerCase() === 'character';
-    const isNPC = String(actor?.type || '').toLowerCase() === 'npc';
+    const actorType = String(actor?.type || '').toLowerCase();
 
     if (sysId === 'dnd5e') return 'system.details.biography.value';
 
-    if (sysId === 'pf2e') {
-      if (isPC) return 'system.details.biography.backstory';
-      if (isNPC) return 'system.details.publicNotes';
+    if (PF2E_FAMILY_SYSTEMS.has(sysId)) {
+      if (actorType === 'character')
+        return 'system.details.biography.backstory';
+      if (actorType === 'npc') return 'system.details.publicNotes';
+      if (PF2E_DESCRIPTION_TYPES.has(actorType))
+        return 'system.details.description';
       return 'system.details.publicNotes';
     }
 
@@ -196,12 +202,8 @@ export class Utils {
     // read never looks. Companions have no prose field — return null so the
     // caller reports that rather than updating a non-schema path.
     if (sysId === 'daggerheart') {
-      if (isPC) return 'system.biography.background';
-      if (
-        DAGGERHEART_DESCRIPTION_TYPES.has(
-          String(actor?.type || '').toLowerCase()
-        )
-      )
+      if (actorType === 'character') return 'system.biography.background';
+      if (DAGGERHEART_DESCRIPTION_TYPES.has(actorType))
         return 'system.description';
       return null;
     }
