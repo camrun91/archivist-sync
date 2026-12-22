@@ -9,7 +9,7 @@
     }
   ],
   "type": "module",
-  "version": "2.2.1",
+  "version": "2.3.0-beta",
   "compatibility": {
     "minimum": "14.359",
     "verified": "14.359"
