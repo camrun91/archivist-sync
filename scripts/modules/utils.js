@@ -313,15 +313,58 @@ export class Utils {
       paths = paths.filter((path) => !composed.includes(path));
     }
 
-    return this.toMarkdownIfHtml(this.pickFirstProperty(actor, paths));
+    const safePaths = paths.filter(
+      (p) => !this.isPrivateDescriptionPath(p)
+    );
+    return this.toMarkdownIfHtml(this.pickFirstProperty(actor, safePaths));
   }
 
-  /** Read the public Item description for outbound sync. */
+  /**
+   * True when a dot-path must not be read or projected (GM / unidentified / secret fields).
+   * @param {string} path
+   * @returns {boolean}
+   */
+  static isPrivateDescriptionPath(path) {
+    const normalized = String(path || '').toLowerCase();
+    if (!normalized) return false;
+    if (
+      normalized.includes('description.gm') ||
+      normalized.includes('identification.unidentified')
+    ) {
+      return true;
+    }
+    const forbidden =
+      /^(gm|gmnotes|privatenotes|private|secret|hidden|unidentified)$/i;
+    return normalized.split('.').some((seg) => forbidden.test(seg));
+  }
+
+  /**
+   * PF2e/SF2e items that are not identified expose placeholder text on prepared data.
+   * @param {Item} item
+   * @returns {boolean}
+   */
+  static isUnidentifiedItem(item) {
+    if (item?.isIdentified === false) return true;
+    const status = String(
+      item?.system?.identification?.status ??
+        item?._source?.system?.identification?.status ??
+        ''
+    ).toLowerCase();
+    return status === 'unidentified';
+  }
+
+  /**
+   * Read the public Item description for API ingest (never GM or unidentified text).
+   * @param {Item} item
+   * @returns {string} Markdown-like plain text
+   */
   static readItemDescription(item) {
-    const description = item?.system?.description;
-    const value =
-      typeof description === 'string' ? description : description?.value;
-    return typeof value === 'string' ? this.toMarkdownIfHtml(value) : '';
+    if (this.isUnidentifiedItem(item)) return '';
+    const desc = item?.system?.description;
+    let raw = '';
+    if (typeof desc === 'string') raw = desc;
+    else if (typeof desc?.value === 'string') raw = desc.value;
+    return this.toMarkdownIfHtml(raw);
   }
 
   /**
@@ -524,25 +567,27 @@ export class Utils {
         return null;
       };
 
-      // Common normalizations and aliases across systems
-      // Prefer system-specific types when available (e.g., PF2e uses 'treasure' instead of 'loot')
-      const alias = pick(
-        [
-          // Loot-like
-          raw.match(/loot|treasure|generic/) ? 'treasure' : null,
-          // Equipment/armor/weapons
-          raw.match(/^armor|^equipment/) ? 'equipment' : null,
-          raw.match(/weapon/) ? 'weapon' : null,
-          // Consumables
-          raw.match(/consum/) ? 'consumable' : null,
-          // Containers
-          raw.match(/pack|bag|backpack/) ? 'backpack' : null,
-          // Others
-          raw.match(/feat|ability/) ? 'feat' : null,
-          raw.match(/tool/) ? 'tool' : null,
-          raw.match(/spell/) ? 'spell' : null,
-        ].filter(Boolean)
-      );
+      // Common normalizations and aliases across systems.
+      // PF2e/SF2e use `equipment` / `treasure` (no native `loot`); dnd5e has `loot`.
+      let alias = null;
+      if (raw.match(/loot|generic/)) {
+        alias = pick(['loot', 'equipment']);
+      } else if (raw.match(/treasure/)) {
+        alias = pick(['treasure', 'loot']);
+      }
+      if (!alias) {
+        alias = pick(
+          [
+            raw.match(/^armor|^equipment/) ? 'equipment' : null,
+            raw.match(/weapon/) ? 'weapon' : null,
+            raw.match(/consum/) ? 'consumable' : null,
+            raw.match(/pack|bag|backpack/) ? 'backpack' : null,
+            raw.match(/feat|ability/) ? 'feat' : null,
+            raw.match(/tool/) ? 'tool' : null,
+            raw.match(/spell/) ? 'spell' : null,
+          ].filter(Boolean)
+        );
+      }
       if (alias) {
         console.log('[Utils.resolveItemType] Found alias match:', alias);
         return alias;
@@ -1165,7 +1210,7 @@ export class Utils {
    * Convert Markdown to sanitized HTML suitable for storage in Actor/Item fields.
    * - Prefer a global MarkdownIt instance if available
    * - Fall back to a minimal converter for basic syntax
-   * - Always sanitize with Foundry's TextEditor.cleanHTML
+   * - Always sanitize with foundry.utils.cleanHTML
    * @param {string} markdown
    * @returns {string} sanitized HTML
    */
@@ -1854,8 +1899,8 @@ export class Utils {
     const md = String(markdown ?? '');
     try {
       if (this.looksLikeStoredHtml(md)) {
-        return foundry?.utils?.TextEditor?.cleanHTML
-          ? foundry.utils.TextEditor.cleanHTML(md)
+        return foundry?.utils?.cleanHTML
+          ? foundry.utils.cleanHTML(md)
           : md;
       }
 
@@ -1882,8 +1927,8 @@ export class Utils {
         // those as literal '# ' and '- ' text.
         rawHtml = this._renderMarkdownFallback(md);
       }
-      return foundry?.utils?.TextEditor?.cleanHTML
-        ? foundry.utils.TextEditor.cleanHTML(rawHtml)
+      return foundry?.utils?.cleanHTML
+        ? foundry.utils.cleanHTML(rawHtml)
         : rawHtml;
     } catch (_) {
       return String(markdown || '');
@@ -1961,23 +2006,64 @@ export class Utils {
   }
 
   /**
-   * Transform actor data for API synchronization
-   * @param {Array} actors - Array of Foundry actor objects
-   * @returns {Array} Array of transformed character data
+   * Resolve the player display name for a Foundry Actor (system-agnostic).
+   * @param {Actor} actor
+   * @returns {string}
    */
-  static transformActorsForSync(actors) {
-    return actors.map((actor) => {
-      const desc = this.readActorDescription(actor);
-      return {
-        foundryId: actor.id,
-        name: actor.name,
-        type: actor.type,
-        description: desc,
-        level: actor.system?.details?.level || 1,
-        race: actor.system?.details?.race || '',
-        class: actor.system?.details?.class || '',
-      };
-    });
+  static resolveActorPlayerName(actor) {
+    const direct = actor?.system?.details?.player;
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+
+    const actorId = actor?.id;
+    if (!actorId) return '';
+
+    const ownerLevel =
+      globalThis.CONST?.DOCUMENT_OWNERSHIP_LEVELS?.OWNER ?? 3;
+    const users = (() => {
+      try {
+        const collection = game?.users;
+        if (!collection) return [];
+        if (Array.isArray(collection)) return collection;
+        if (Array.isArray(collection.contents)) return collection.contents;
+        if (typeof collection[Symbol.iterator] === 'function')
+          return [...collection];
+        return [];
+      } catch (_) {
+        return [];
+      }
+    })();
+
+    const nonGmUsers = users.filter((user) => !user?.isGM);
+
+    for (const user of nonGmUsers) {
+      const linked = user?.character;
+      const linkedId =
+        typeof linked === 'object' && linked != null ? linked?.id : linked;
+      if (linkedId && linkedId === actorId) {
+        return String(user?.name || '').trim();
+      }
+    }
+
+    if (String(actor?.type || '').toLowerCase() === 'character') {
+      const explicitOwners = nonGmUsers.filter(
+        (user) => actor?.ownership?.[user.id] === ownerLevel
+      );
+      if (explicitOwners.length === 1) {
+        return String(explicitOwners[0]?.name || '').trim();
+      }
+      if (explicitOwners.length > 1) return '';
+
+      const permittedOwners = nonGmUsers.filter(
+        (user) =>
+          typeof actor?.testUserPermission === 'function' &&
+          actor.testUserPermission(user, 'OWNER')
+      );
+      if (permittedOwners.length === 1) {
+        return String(permittedOwners[0]?.name || '').trim();
+      }
+    }
+
+    return '';
   }
 
   /**
@@ -2001,7 +2087,7 @@ export class Utils {
     // readActorDescription already converted it to Markdown.
     return this.markMarkdownPayload({
       character_name: actor.name,
-      player_name: actor?.system?.details?.player || '',
+      player_name: this.resolveActorPlayerName(actor),
       description,
       type: isPC ? 'PC' : 'NPC',
       campaign_id: worldId,

@@ -28,7 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description to and from `system.details.description`. Actor reads no longer
   check the nonexistent `system.details.notes.description` field.
 - Outbound sync, including live Actor edits, excludes GM descriptions, NPC private
-  notes, and hidden PC biography fields.
+  notes, hidden PC biography fields, and unidentified Item descriptions
+  (`description.gm`, `identification.unidentified`).
+- Markdown-to-HTML storage sanitization uses `foundry.utils.cleanHTML` (v14 API)
+  instead of the removed `TextEditor.cleanHTML` helper.
+- Character sync resolves `player_name` from assigned `game.users` when the
+  active system does not define `system.details.player` (pf2e, sf2e, dnd5e).
+- Generic `loot` / `generic` item types map to `equipment` on systems without a
+  native `loot` type (pf2e/sf2e) rather than incorrectly to `treasure`.
+- Removed unused `transformActorsForSync` helper and per-call adapter-registry
+  debug logging.
 
 ## [2.2.1] - 2026-12-17
 

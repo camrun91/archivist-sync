@@ -80,8 +80,6 @@ const registry = {
 export function getAdapter({ silent = false } = {}) {
   try {
     const sid = String(game.system?.id || '').toLowerCase();
-    if (!silent)
-      console.log('[Projection.AdapterRegistry] getAdapter for system:', sid);
     return Object.hasOwn(registry, sid) ? registry[sid] : null;
   } catch (_) {
     return null;

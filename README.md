@@ -9,10 +9,10 @@ Foundry VTT v14 module to connect your world to the Archivist service. It provid
 - **Guided World Setup (Wizard)**: Validate API key, select an Archivist campaign, and import existing Archivist content (Characters, Items, Locations, Factions, and Recaps).
 - **Archivist Hub**: A consolidated hub window with tabs for PCs, NPCs, Items, Locations, Factions, and Recaps, including quick open, permission toggle, and a "Sync with Archivist" button.
 - **Ask Archivist Chat (Sidebar)**: A streaming RAG chat tab appears in the Foundry sidebar once the world is configured and initialized.
-- **Real‑Time Sync (always on)**: GM clients automatically POST/PATCH/DELETE supported entities and links as you create/update/delete them in Foundry.
+- **Real‑Time Sync (enabled by default)**: When the campaign is linked and **Real-Time Sync** is on in Module Settings, the GM client mirrors CRUD on Archivist custom journal sheets (PC, NPC, Creature, Item, Location, Faction, Quest, Journal), Location parent changes, linked **Item** updates/deletes, and linked **Actor** description edits. Foundry Actor create and delete hooks do not auto-create or delete Archivist Character records.
 - **Safe Markdown Handling**: HTML from Foundry is normalized to Markdown for API writes; Markdown from Archivist is converted to sanitized HTML when writing back to Foundry.
 - **Journal Sheets & Linking**: Custom journal sheets for Characters (PC/NPC), Items, Locations, Factions, and Recaps with drag‑and‑drop linking between sheets. Links are bidirectionally synchronized with Archivist. Location nesting is supported via parent/child and associative links. GM-only Notes tab on every sheet.
-- **Projection (optional)**: System‑agnostic projection of Archivist descriptions into core Actors/Items/Scenes using adapters and heuristics; falls back to a sidecar Journal page.
+- **Projection (optional)**: System‑agnostic projection of Archivist descriptions into the best-matched core Actor/Item/Scene description field using adapters and schema heuristics; when no compatible field exists, the Archivist journal sheet remains the source of truth (sidecar journals are not used).
 
 ## Installation
 
@@ -91,9 +91,10 @@ Open the Archivist Hub from Scene Controls or the Journal directory header butto
 
 ![Sync Manager](https://assets.myarchivist.ai/foundry%3Async-manager.png)
 
-### 5) Real‑Time Sync (always active)
-The GM client automatically mirrors CRUD events and link changes to Archivist:
-- Create/Update/Delete: Characters (PC/NPC), Items, Locations, Factions
+### 5) Real‑Time Sync
+Real-time sync is **enabled by default** and can be turned off under Module Settings. When active, the GM client mirrors events on linked Archivist journal sheets and related data:
+- Create/Update/Delete on Archivist sheets: Characters (PC/NPC/Creature), Items, Locations, Factions, Quests, Journals
+- Update/Delete on linked Foundry **Items** (including description patches when a linked Item changes)
 - Actor descriptions: Edits to the description field selected by projection on a
   linked world Actor sync to its Archivist character after a one-second pause.
   When the field contains an Archivist block, only the text inside that block
@@ -113,9 +114,10 @@ The GM client automatically mirrors CRUD events and link changes to Archivist:
     cannot replace the Archivist description.
   - Clearing a visible PC backstory sends the remaining visible fields. Clearing
     NPC private notes sends nothing.
-- Link/Unlink: Bidirectional link synchronization when dragging sheets or unlinking
 - Notes:
-  - Runs only for GMs and only when a campaign is selected
+  - Runs only for GMs, only when a campaign is selected, and only while **Real-Time Sync** is enabled
+  - Foundry Actor create and delete do **not** auto-create or delete Archivist Characters
+  - Associative sheet drag-and-drop link/unlink actions call the Archivist API directly; Location parent changes require **Real-Time Sync** to be enabled
   - Images are submitted only if the source is an https URL
   - Recaps are read-only for create/delete operations
 
@@ -158,7 +160,8 @@ Available in Game Settings → Module Settings → Archivist Sync:
 - **API Key** (world): Your Archivist API key (obfuscated in the UI for security)
 - **Allow GM private journal context in chat** (world): When enabled, GM chat requests include private journal context during retrieval; non-GM requests never include it.
 - **Run World Setup Again** (menu): Reset initialization and relaunch the setup wizard
-- **Projection: Sidecar Only** (world): When enabled, never modify core system data fields; store descriptions only in sidecar journals.
+- **Project Descriptions** (world): When enabled during World Setup (or via the equivalent setting), append an Archivist section into the best-matched system description field on linked Actors/Items.
+- **Real-Time Sync** (world): Toggle automatic mirroring of linked sheet CRUD, Location parent changes, linked Item updates/deletes, and linked Actor description edits to Archivist. Associative link/unlink from sheet drag-and-drop uses the API directly regardless of this setting.
 
 ## API Details
 
