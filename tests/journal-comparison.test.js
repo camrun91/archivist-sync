@@ -680,6 +680,30 @@ test('Markdown-format pages are sent as-is, not reparsed as HTML', (t) => {
   assert.equal(convert.mock.callCount(), 1);
 });
 
+test('Markdown-format pages leave out unrevealed secrets', () => {
+  const send = (markdown) =>
+    Utils.toMarkdownForPage({ type: 'text', text: { format: 2, markdown } });
+  const revealed = '<section class="secret revealed">\nKnown.\n</section>';
+  assert.equal(
+    send(
+      `# Town\n\nPublic &#xa0; text.\n\n<section class="secret">\nA **spy**.\n</section>\n\n${revealed}`
+    ),
+    `# Town\n\nPublic &#xa0; text.\n\n\n\n${revealed}`
+  );
+  assert.equal(
+    send('Public.\r\n\r\n<section class="secret">A spy.</section>'),
+    'Public.'
+  );
+  // A bare `<` is text in Markdown, so it cannot swallow the block after it.
+  for (const text of ['If x<y, run.', "If x<y it's > 3.", '<b>Bold</b> x<y'])
+    assert.equal(
+      send(
+        `${text}\n\n<section class="secret">The GM's spy.</section>\n\nEnd.`
+      ),
+      `${text}\n\n\n\nEnd.`
+    );
+});
+
 test('pipes inside code spans keep their backslash run as written', () => {
   const markdown = Utils._markdownTableFromCells([
     ['Code', 'Text'],
@@ -845,7 +869,7 @@ test('long backslash and space runs serialize in linear time', () => {
   for (const [cellText, expected] of [
     [`a${run}z`, `a${run}z`],
     [`a${' '.repeat(32000)}z`, `a${' '.repeat(32000)}z`],
-    [`${run} `, `${run}${run}&#xa0;`],
+    [`${run}\u00a0`, `${run}${run}&#xa0;`],
     [`x${run}|y`, `x${run}${run}\\|y`],
   ]) {
     const started = performance.now();

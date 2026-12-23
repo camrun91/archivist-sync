@@ -1,6 +1,12 @@
 import { AdapterRegistry } from './adapter-registry.js';
-import { mergeArchivistSection, mergeArchivistPlainSection } from './merge.js';
+import {
+  hasArchivistSection,
+  mergeArchivistPlainSection,
+  mergeArchivistSection,
+  removeArchivistSection,
+} from './merge.js';
 import { CONFIG } from '../config.js';
+import { Utils } from '../utils.js';
 
 function defaultHeuristics() {
   return [
@@ -11,9 +17,12 @@ function defaultHeuristics() {
 }
 
 const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
+const PF2E_NPC_SLOT = 'system.details.privateNotes';
+// Where 2.2.1 projected NPC descriptions.
+const PF2E_NPC_LEGACY_SLOT = 'system.details.publicNotes';
 // Where Archivist text lands for each PF2e-family actor type.
 const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
-  ['npc', 'system.details.privateNotes'],
+  ['npc', PF2E_NPC_SLOT],
   ['character', 'system.details.biography.backstory'],
   ['party', 'system.details.description'],
   ['hazard', 'system.details.description'],
@@ -246,8 +255,14 @@ export async function pickDescriptionSlot(doc, { silent = false } = {}) {
  * Project Archivist HTML into the selected slot. Adds loop-guard flag.
  * @param {ClientDocument} doc
  * @param {string} archivistHtml
+ * @param {string} [archivistMarkdown] - the text as stored in Archivist, which
+ *   live sync restores if an older outgoing edit overwrites it
  */
-export async function projectDescription(doc, archivistHtml) {
+export async function projectDescription(
+  doc,
+  archivistHtml,
+  archivistMarkdown = Utils.toMarkdownIfHtml(archivistHtml)
+) {
   const slot = await pickDescriptionSlot(doc);
   const ts = Date.now();
   const op = foundry.utils?.randomID?.() || Math.random().toString(36).slice(2);
@@ -275,12 +290,20 @@ export async function projectDescription(doc, archivistHtml) {
     [`flags.${CONFIG.MODULE_ID}.op`]: op,
     [`flags.${CONFIG.MODULE_ID}.lastProjectionAt`]: ts,
   };
+  if (slot.path === PF2E_NPC_SLOT) {
+    const publicNotes = foundry.utils.getProperty(doc, PF2E_NPC_LEGACY_SLOT);
+    if (hasArchivistSection(publicNotes))
+      update[PF2E_NPC_LEGACY_SLOT] = removeArchivistSection(publicNotes);
+  }
   console.log('[Projection] Updating doc field with Archivist content', {
     path: slot.path,
     html: slot.html,
     length: String(next).length,
   });
-  await doc.update(update, { render: false });
+  await doc.update(update, {
+    render: false,
+    [CONFIG.MODULE_ID]: { projectedDescription: archivistMarkdown },
+  });
   return { target: 'field', path: slot.path };
 }
 

@@ -610,7 +610,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
                 : editor.value;
               const fmt = Number(page?.text?.format ?? 0);
               if (fmt === 2) {
-                const md = Utils.toMarkdownIfHtml(String(value || ''));
+                const md = Utils.toMarkdownIfHtml(String(value || ''), {
+                  keepSecrets: true,
+                });
                 await page.update({ 'text.markdown': md, 'text.format': 2 });
               } else {
                 const html = String(value || '');
@@ -974,7 +976,9 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         const fmt = Number(infoPage?.text?.format ?? 0);
         console.log('[Archivist V2 Sheet] Updating page content');
         if (fmt === 2) {
-          const md = Utils.toMarkdownIfHtml(String(html || ''));
+          const md = Utils.toMarkdownIfHtml(String(html || ''), {
+            keepSecrets: true,
+          });
           await infoPage.update({ 'text.markdown': md, 'text.format': 2 });
         } else {
           await infoPage.update({

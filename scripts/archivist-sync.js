@@ -1165,14 +1165,20 @@ function installRealtimeSyncListeners() {
     }
   });
 
-  // Process projection markers even while the API key is unavailable.
-  globalThis.Hooks.on('updateActor', async (doc, changes) => {
+  // Follow every Actor change, even while the API key is unavailable.
+  globalThis.Hooks.on('updateActor', async (doc, changes, options) => {
     try {
-      await actorDescriptionPusher.handleUpdate(doc, changes);
+      await actorDescriptionPusher.handleUpdate(doc, changes, options);
     } catch (e) {
       console.warn('[RTS] updateActor failed', e);
     }
   });
+  const trackActor = (actor) =>
+    actorDescriptionPusher
+      .track(actor)
+      .catch((e) => console.warn('[RTS] track failed', e));
+  globalThis.Hooks.on('createActor', trackActor);
+  for (const actor of game.actors ?? []) trackActor(actor);
   Hooks.on('updateItem', async (doc, changes) => {
     try {
       if (

@@ -60,6 +60,31 @@ export function extractArchivistSection(value, html = true) {
 }
 
 /**
+ * Remove the Archivist block from a field, along with the separator the merge
+ * helpers put before it. Text around the block is kept as written.
+ * @param {unknown} value - the field's current value
+ * @param {boolean} [html=true] - whether the field holds HTML or plain text
+ * @returns {string}
+ */
+export function removeArchivistSection(value, html = true) {
+  const current = String(value ?? '');
+  if (!html) {
+    const block = TEXT_BLOCK_RE.exec(current);
+    if (!block) return current;
+    return (
+      current.slice(0, block.index).replace(/\r?\n\r?\n$/, '') +
+      current.slice(block.index + block[0].length)
+    );
+  }
+  const bounds = findHtmlArchivistBlock(current);
+  if (!bounds) return current;
+  return (
+    current.slice(0, bounds.start).replace(/\r?\n?<hr\s*\/?>\s*$/i, '') +
+    current.slice(bounds.end)
+  );
+}
+
+/**
  * Create a wrapped block containing Archivist HTML content.
  * @param {string} html
  */

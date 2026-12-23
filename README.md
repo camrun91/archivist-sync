@@ -98,7 +98,8 @@ Real-time sync is **enabled by default** and can be turned off under Module Sett
 - Actor descriptions: Edits to the description field selected by projection on a
   linked world Actor sync to its Archivist character after a one-second pause.
   When the field contains an Archivist block, only the text inside that block
-  syncs. Clearing the entire field clears the description in Archivist.
+  syncs, and editing the notes around it sends nothing. Clearing the entire
+  field clears the description in Archivist.
   Pathfinder 2e and Starfinder 2e PCs and NPCs follow different rules:
   - An edit to a visible PC biography field sends all visible biography fields,
     and an edit to an NPC blurb or public notes sends both. Hidden biography
@@ -115,6 +116,8 @@ Real-time sync is **enabled by default** and can be turned off under Module Sett
   - Clearing a visible PC backstory sends the remaining visible fields. Clearing
     NPC private notes sends nothing.
 - Notes:
+  - Secret blocks in HTML text and Markdown journal pages do not sync unless they are revealed to players
+  - When several GMs are connected, only the active GM's client sends Actor descriptions
   - Runs only for GMs, only when a campaign is selected, and only while **Real-Time Sync** is enabled
   - Foundry Actor create and delete do **not** auto-create or delete Archivist Characters
   - Associative sheet drag-and-drop link/unlink actions call the Archivist API directly; Location parent changes require **Real-Time Sync** to be enabled

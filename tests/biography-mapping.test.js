@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mergeArchivistSection } from '../scripts/modules/projection/merge.js';
 import { Utils } from '../scripts/modules/utils.js';
 
 const getProperty = (object, path) =>
@@ -211,6 +212,92 @@ test('PF2e NPC projection uses empty private notes and preserves existing public
   assert.ok(actor.system.details.privateNotes.includes(incoming));
   assert.equal(actor.system.details.publicNotes, publicNotes);
   assert.equal(Utils.readActorDescription(actor), 'The ferry runs at dawn.');
+});
+
+test('PF2e NPC projection moves a 2.2.1 Archivist block out of public notes in one update', async () => {
+  const actor = npc({
+    publicNotes: `${mergeArchivistSection('<p>Runs the ferry.</p>', '<p>Old lore.</p>')}<p>Tips well.</p>`,
+    privateNotes: '<p>Smuggler.</p>',
+  });
+  const updates = [];
+  actor.update = async (update) => updates.push(update);
+  await SlotResolver.projectDescription(actor, '<p>New lore.</p>');
+  assert.equal(updates.length, 1);
+  assert.equal(
+    updates[0]['system.details.publicNotes'],
+    '<p>Runs the ferry.</p><p>Tips well.</p>'
+  );
+  assert.equal(
+    updates[0]['system.details.privateNotes'],
+    mergeArchivistSection('<p>Smuggler.</p>', '<p>New lore.</p>')
+  );
+});
+
+test('PF2e NPC exports leave out a 2.2.1 Archivist block', () => {
+  const block = mergeArchivistSection('', '<p>Old lore.</p>');
+  const read = (details, description) =>
+    Utils.readActorDescription(npc(details, description));
+  assert.equal(
+    read({
+      blurb: 'Captain.',
+      publicNotes: mergeArchivistSection('Runs the ferry.', 'Old lore.'),
+    }),
+    'Captain.\n\nRuns the ferry.'
+  );
+  assert.equal(read({ publicNotes: block }), '');
+  assert.equal(
+    read({ publicNotes: block }, { value: 'Public description.' }),
+    'Public description.'
+  );
+});
+
+test('exports drop unrevealed secrets and keep public and revealed text', () => {
+  for (const [html, expected] of [
+    ['A<section class="secret">X</section>B', 'AB'],
+    ["A<SECTION id='s' class = 'gm secret'>X</SECTION >B", 'AB'],
+    ['A<section class=secret>X</section>B', 'AB'],
+    ['A<section class="secret\n revealed">R</section>B', 'ARB'],
+    [
+      'A<section class="secret">X<section class="secret revealed">Y</section>Z</section>B',
+      'AB',
+    ],
+    [
+      'A<section class="secret revealed">R<section class="secret">X</section></section>B',
+      'ARB',
+    ],
+    [
+      'A<section class="secret">X<!-- </section> -->Y<a title="</section>">Z</a></section>B',
+      'AB',
+    ],
+    ['A<section class="secret">X', 'A'],
+    // HTML does not separate classes at a non-breaking space.
+    ['A<section class="secret gm\u00a0revealed">X</section>B', 'AB'],
+    ['A<section class="secretary">R</section>B', 'ARB'],
+    ['A<section:x class="secret">R</section:x>B', 'ARB'],
+    ['A<section class="secret">X</section:x>Y</section>B', 'AB'],
+    ['A<section data-class="secret">R</section>B', 'ARB'],
+    ['A<section title="class=revealed" class="secret">X</section>B', 'AB'],
+  ]) {
+    const text = Utils.toMarkdownIfHtml(html).replace(/\s+/g, '');
+    assert.equal(text, expected, html);
+  }
+
+  const secret = '<section class="secret">Spy.</section>';
+  // Saving a Markdown page in Foundry must not delete the GM's secret.
+  assert.equal(Utils.toMarkdownIfHtml(secret, { keepSecrets: true }), 'Spy.');
+  assert.equal(
+    Utils.readActorDescription(
+      pc({
+        appearance: `Green cloak.${secret.replace('secret', 'secret gm\u00a0revealed')}`,
+        edicts: [`Help.${secret}`],
+      })
+    ),
+    '## Appearance\n\nGreen cloak.\n\n## Edicts\n\n- Help.'
+  );
+  assert.equal(
+    Utils.readActorDescription(npc({ blurb: secret, publicNotes: 'Ferry.' })),
+    'Ferry.'
+  );
 });
 
 test('PF2e PC projection still targets backstory', async () => {

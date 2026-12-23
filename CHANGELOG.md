@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Edits to a linked Foundry Actor’s description sync back to its Archivist
   character after a one-second pause. Descriptions projected from Archivist
-  do not trigger a write back.
+  do not trigger a write back, and neither do edits to the notes around an
+  Archivist block. When several GMs are connected, only the active GM's client
+  sends the edit.
 
 ### Changed
 - Pathfinder 2e and Starfinder 2e PC exports combine visible biography fields into
@@ -21,7 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   except Appearance by default, so a PC's backstory exports only after you make it
   visible on the character sheet.
 - Incoming Archivist descriptions go to Pathfinder 2e and Starfinder 2e NPC private
-  notes by default.
+  notes by default. The next projection removes the Archivist block that 2.2.1
+  left in an NPC's public notes and keeps the GM's own text around it. Until
+  then, exports leave that block out, and live edits to the NPC's public fields
+  send nothing, even if you delete the block yourself, so they cannot replace the
+  Archivist description.
+- Secret blocks that are not revealed to players are left out when Actor, Item,
+  and journal text is prepared for Archivist, including Markdown journal pages.
 
 ### Fixed
 - Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the

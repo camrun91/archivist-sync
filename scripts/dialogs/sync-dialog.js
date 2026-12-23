@@ -1512,7 +1512,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
               const html = Utils.markdownToStoredHtml(md);
 
               if (targetDoc) {
-                await SlotResolver.projectDescription(targetDoc, html);
+                await SlotResolver.projectDescription(targetDoc, html, md);
               }
             }
           } catch (_) {}

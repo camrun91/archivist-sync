@@ -1991,7 +1991,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 const html = Utils.markdownToStoredHtml(
                   String(c.description || '')
                 );
-                await SlotResolver.projectDescription(actor, html);
+                await SlotResolver.projectDescription(
+                  actor,
+                  html,
+                  String(c.description)
+                );
               }
               // Do NOT overwrite img for existing actors - users may already have artwork
               // const imageUrl = typeof c.image === 'string' && c.image.trim().length ? c.image.trim() : '';
@@ -2098,7 +2102,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                   const html = Utils.markdownToStoredHtml(
                     String(c.description || '')
                   );
-                  await SlotResolver.projectDescription(actor, html);
+                  await SlotResolver.projectDescription(
+                    actor,
+                    html,
+                    String(c.description)
+                  );
                 }
               } catch (_) {}
               // Do NOT overwrite img for existing actors - users may already have artwork
@@ -2217,7 +2225,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             const html = Utils.markdownToStoredHtml(
               String(c.description || '')
             );
-            await SlotResolver.projectDescription(actor, html);
+            await SlotResolver.projectDescription(
+              actor,
+              html,
+              String(c.description)
+            );
           }
         } catch (_) {}
       };

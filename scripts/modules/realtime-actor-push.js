@@ -85,17 +85,24 @@ function defaultResolveDoc(doc) {
   return actors.get(doc.id) ?? null;
 }
 
+// Every connected client receives `updateActor`, so one GM sends for all.
+function defaultIsActiveWriter() {
+  const { user, users } = globalThis.game ?? {};
+  return !!user?.isGM && !!user.id && users?.activeGM?.id === user.id;
+}
+
 /**
  * Create the debounced, per-character pusher behind the `updateActor` hook.
  *
  * @param {object} deps
  * @param {object} deps.settingsManager - `isRealtimeSyncEnabled`, `isRealtimeSyncSuppressed`, `getApiKey`
- * @param {object} deps.archivistApi - `updateCharacter(apiKey, id, payload)`
+ * @param {object} deps.archivistApi - `updateCharacter(apiKey, id, payload, { signal, shouldRetry })`
  * @param {object} deps.Utils - `toMarkdownIfHtml`, `markMarkdownPayload`, `readActorDescription`,
- *   `getComposedDescriptionPaths`, `isRestrictedDescriptionPath`
+ *   `getComposedDescriptionPaths`, `isRestrictedDescriptionPath`, `stripUnrevealedSecrets`
  * @param {object} [deps.ui] - Foundry `ui` (notifications)
  * @param {(doc: object) => Promise<{kind: string, path?: string, html?: boolean}>} [deps.pickDescriptionSlot]
  * @param {(doc: object) => object | null} [deps.resolveDoc]
+ * @param {() => boolean} [deps.isActiveWriter] - whether this client is the one GM that sends
  * @param {number} [deps.debounceMs]
  * @param {string} [deps.moduleId]
  * @param {typeof setTimeout} [deps.setTimeout]
@@ -109,6 +116,7 @@ export function createActorDescriptionPusher(deps = {}) {
     ui = globalThis.ui,
     pickDescriptionSlot = defaultPickDescriptionSlot,
     resolveDoc = defaultResolveDoc,
+    isActiveWriter = defaultIsActiveWriter,
     debounceMs = DEFAULT_ACTOR_PUSH_DEBOUNCE_MS,
     moduleId = CONFIG.MODULE_ID,
     setTimeout: schedule = globalThis.setTimeout,
@@ -116,10 +124,30 @@ export function createActorDescriptionPusher(deps = {}) {
   } = deps;
   /** @type {Map<string, { timer: unknown, doc: object, slot: { path: string, html: boolean } }>} */
   const pending = new Map();
-  /** @type {Map<string, number>} */
-  const generation = new Map();
+  /**
+   * The latest projection per character. `description` is Archivist's own text.
+   * @type {Map<string, { description?: string }>}
+   */
+  const projections = new Map();
+  /**
+   * What each Actor last had to send, to skip edits that do not change it.
+   * @type {WeakMap<object, string|null>}
+   */
+  const exported = new WeakMap();
+  /**
+   * Actors that held a 2.2.1 Archivist block outside the slot. Removing the
+   * block by hand does not make the remaining text newer than Archivist's, so
+   * they stay blocked until a projection moves the text into the slot.
+   * @type {WeakSet<object>}
+   */
+  const legacyBlocked = new WeakSet();
   /** @type {Map<string, Promise<void>>} */
   const inFlight = new Map();
+  /**
+   * Stops the retries of the latest PATCH for each character.
+   * @type {Map<string, AbortController>}
+   */
+  const retries = new Map();
 
   const realtimeActive = () =>
     !!settingsManager?.isRealtimeSyncEnabled?.() &&
@@ -139,13 +167,20 @@ export function createActorDescriptionPusher(deps = {}) {
   /**
    * The fields whose edits may be sent to Archivist. The projection slot can be
    * a private field (PF2e NPC privateNotes), so it is not always one of them.
-   * Once the slot holds an Archivist block, that block is the description, so
+   * Once the Actor holds an Archivist block, that block is the description, so
    * only an edit to the slot itself counts: sending anything after an edit to
-   * another field could overwrite newer or fuller text in Archivist.
+   * another field could overwrite newer or fuller text in Archivist. The block
+   * can sit outside the slot, where 2.2.1 projected NPC descriptions, and
+   * still counts after a GM deletes it from there.
    */
   function outboundPaths(doc, slot) {
     let paths = Utils.getComposedDescriptionPaths(doc) ?? [slot.path];
-    if (hasArchivistSection(readPath(doc, slot.path), slot.html))
+    if (
+      legacyBlocked.has(doc) ||
+      [slot.path, ...paths].some((path) =>
+        hasArchivistSection(readPath(doc, path), slot.html)
+      )
+    )
       paths = paths.filter((path) => path === slot.path);
     return paths.filter((path) => !Utils.isRestrictedDescriptionPath(path));
   }
@@ -155,35 +190,73 @@ export function createActorDescriptionPusher(deps = {}) {
     // Nothing sendable is not the same as an empty description.
     if (!outboundPaths(doc, slot).length) return null;
     const raw = readPath(doc, slot.path);
-    if (
-      Utils.getComposedDescriptionPaths(doc) &&
-      !hasArchivistSection(raw, slot.html)
-    )
+    const hasBlock = hasArchivistSection(raw, slot.html);
+    if (Utils.getComposedDescriptionPaths(doc) && !hasBlock)
       return Utils.readActorDescription(doc);
-    const extracted = extractArchivistSection(raw, slot.html);
+    const visible = slot.html ? Utils.stripUnrevealedSecrets(raw) : raw;
+    // The GM hid the whole block inside a secret.
+    if (hasBlock && !hasArchivistSection(visible, slot.html)) return null;
+    const extracted = extractArchivistSection(visible, slot.html);
     return slot.html
       ? Utils.toMarkdownIfHtml(extracted)
       : String(extracted ?? '').trim();
   }
 
+  /**
+   * Record what an Actor would send now, so a later edit can be compared to it.
+   * @param {object} doc
+   * @returns {Promise<object|null>} the projection slot, if there is one
+   */
+  async function track(doc) {
+    // Token and compendium Actors can carry the same link as a world Actor.
+    if (doc?.isToken || doc?.pack) return null;
+    if (!doc?.getFlag?.(moduleId, 'archivistId')) return null;
+    const slot = await pickDescriptionSlot(doc);
+    if (slot?.kind !== 'field' || !slot.path) return null;
+    const composed = Utils.getComposedDescriptionPaths(doc) ?? [];
+    if (
+      composed.some(
+        (path) =>
+          path !== slot.path &&
+          hasArchivistSection(readPath(doc, path), slot.html)
+      )
+    )
+      legacyBlocked.add(doc);
+    exported.set(doc, readOutboundDescription(doc, slot));
+    return slot;
+  }
+
   async function sendLatestDescription(archivistId, { doc, slot }) {
+    let overwritten;
     for (;;) {
-      if (!realtimeActive()) return;
+      if (!isActiveWriter()) return;
+      // Bulk sync projects while realtime sync is suppressed, so undoing our
+      // own overwrite cannot wait for it.
+      if (overwritten === undefined && !realtimeActive()) return;
       const apiKey = settingsManager.getApiKey?.();
       if (!apiKey) return;
       const latestDoc = resolveDoc(doc);
       const currentId = latestDoc?.getFlag?.(moduleId, 'archivistId');
       if (currentId !== archivistId) return;
 
-      const description = readOutboundDescription(latestDoc, slot);
+      const description =
+        overwritten ?? readOutboundDescription(latestDoc, slot);
       if (description === null) return;
-      const genBeforeSend = generation.get(archivistId) || 0;
-      const res = await archivistApi.updateCharacter(
-        apiKey,
-        currentId,
-        Utils.markMarkdownPayload({ description })
-      );
-      if (!res?.success) {
+      const projection = projections.get(archivistId);
+      const retry = new AbortController();
+      retries.set(archivistId, retry);
+      let res;
+      try {
+        res = await archivistApi.updateCharacter(
+          apiKey,
+          currentId,
+          Utils.markMarkdownPayload({ description }),
+          { signal: retry.signal, shouldRetry: isActiveWriter }
+        );
+      } finally {
+        if (retries.get(archivistId) === retry) retries.delete(archivistId);
+      }
+      if (!res?.success && !res?.cancelled) {
         if (res?.isDescriptionTooLong) {
           ui?.notifications?.error?.(
             `Failed to sync ${latestDoc?.name || res.entityName || 'character'}: Description exceeds the maximum length of 10,000 characters. Please shorten the description and try again.`,
@@ -194,13 +267,17 @@ export function createActorDescriptionPusher(deps = {}) {
         }
       }
 
+      // An edit that never landed overwrote nothing, and Archivist may hold
+      // newer text than the projection by now. A repair that never landed still
+      // has an overwrite to undo.
+      if (!res?.success && overwritten === undefined) return;
+
       // The PATCH may have overwritten a projection that arrived while it was
-      // in flight. Send the live description unless a newer edit will send it.
-      if (
-        (generation.get(archivistId) || 0) === genBeforeSend ||
-        pending.has(archivistId)
-      )
-        return;
+      // in flight. Send Archivist's text back, never the local field it was
+      // projected into, unless a newer edit will replace it.
+      const latest = projections.get(archivistId);
+      if (latest === projection || pending.has(archivistId)) return;
+      overwritten = latest.description;
     }
   }
 
@@ -232,34 +309,45 @@ export function createActorDescriptionPusher(deps = {}) {
    * Handle a Foundry `updateActor` event.
    * @param {object} doc - the updated Actor
    * @param {object} changes - the update diff
+   * @param {object} [options] - the update options; a projection carries its Archivist text here
    */
-  async function handleUpdate(doc, changes) {
-    // Token and compendium Actors can carry the same link as a world Actor.
+  async function handleUpdate(doc, changes, options) {
     if (doc?.isToken || doc?.pack) return;
     const archivistId = doc?.getFlag?.(moduleId, 'archivistId');
+    if (!archivistId) return;
 
-    if (hasProjectionOpMarker(changes, moduleId)) {
+    const isProjection = hasProjectionOpMarker(changes, moduleId);
+    // Retrying now could replace what the projection or the other GM wrote.
+    if (isProjection || !isActiveWriter()) retries.get(archivistId)?.abort();
+    if (isProjection) {
       // Our own projection: do not echo it, and drop any pending push that
       // would overwrite the newer Archivist content. This runs even while
       // realtime sync is suppressed (bulk sync projects under suppression), so
       // a push queued before the bulk run cannot fire after it ends.
-      if (archivistId) {
-        generation.set(archivistId, (generation.get(archivistId) || 0) + 1);
-        cancel(archivistId);
-      }
-      return;
+      projections.set(archivistId, {
+        description: options?.[moduleId]?.projectedDescription,
+      });
+      cancel(archivistId);
+      legacyBlocked.delete(doc);
     }
-    if (!settingsManager?.getApiKey?.()) return;
-    if (!realtimeActive()) return;
-    if (!archivistId) return;
 
-    const gen = generation.get(archivistId) || 0;
-    const slot = await pickDescriptionSlot(doc);
-    if (slot?.kind !== 'field' || !slot.path) return;
+    const projection = projections.get(archivistId);
+    const previous = exported.get(doc);
+    const slot = await track(doc);
+    if (isProjection || !slot) return;
+    if (!settingsManager?.getApiKey?.()) return;
+    if (!realtimeActive() || !isActiveWriter()) return;
     // A projection landed while the slot was resolving.
-    if ((generation.get(archivistId) || 0) !== gen) return;
+    if (projections.get(archivistId) !== projection) return;
     if (!outboundPaths(doc, slot).some((path) => hasChangedPath(changes, path)))
       return;
+    // Foundry sends the whole field when only the notes around the block change.
+    const next = exported.get(doc);
+    if (next === null) {
+      cancel(archivistId);
+      return;
+    }
+    if (next === previous) return;
 
     cancel(archivistId);
     const timer = schedule(() => push(archivistId), debounceMs);
@@ -270,5 +358,5 @@ export function createActorDescriptionPusher(deps = {}) {
     });
   }
 
-  return { handleUpdate, cancel, cancelAll };
+  return { handleUpdate, track, cancel, cancelAll };
 }

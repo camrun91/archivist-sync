@@ -1,4 +1,5 @@
 import { CONFIG } from './config.js';
+import { removeArchivistSection } from './projection/merge.js';
 
 const RESTRICTED_DESCRIPTION_PATH =
   /(^|\.)(description\.gm|identification\.unidentified|privateNotes)(\.|$)/i;
@@ -305,7 +306,10 @@ export class Utils {
     } else if (composed) {
       const description = composed
         .map((path) =>
-          this.toMarkdownIfHtml(this.pickFirstProperty(actor, [path]))
+          // 2.2.1 projected Archivist text into NPC public notes.
+          this.toMarkdownIfHtml(
+            removeArchivistSection(this.pickFirstProperty(actor, [path]))
+          )
         )
         .filter(Boolean)
         .join('\n\n');
@@ -709,12 +713,81 @@ export class Utils {
   }
 
   /**
-   * Convert HTML to Markdown (naive conversion: strip HTML tags, keep text)
+   * Remove Foundry secret blocks that are not revealed to players. A block
+   * that never closes runs to the end of the text, as it does in a browser.
+   * @param {string} html
+   * @param {{ markdown?: boolean }} [opts] markdown: the text is Markdown with
+   *   inline HTML, where a stray `<` as in `x<y` must not hide a later block
+   * @returns {string}
+   */
+  static stripUnrevealedSecrets(html, { markdown = false } = {}) {
+    const source = String(html ?? '');
+    // Same length, so tag offsets still point into `source`.
+    const scanned = markdown
+      ? source.replace(/<(?!\/?section\b|!--)/gi, ' ')
+      : source;
+    let visible = '';
+    let cursor = 0;
+    let depth = 0;
+    for (const tag of this._scanHtmlTags(scanned)) {
+      if (tag.name.toLowerCase() !== 'section') continue;
+      // A name must end at a tag boundary: `<section:x>` is not `<section>`.
+      if (tag.rest && !/^[ \t\r\n\f/]/.test(tag.rest)) continue;
+      if (depth) {
+        depth += tag.slash ? -1 : 1;
+      } else {
+        if (tag.slash || !this._isUnrevealedSecret(tag.rest)) continue;
+        visible += source.slice(cursor, tag.index);
+        depth = 1;
+      }
+      cursor = tag.end;
+    }
+    return depth ? visible : visible + source.slice(cursor);
+  }
+
+  /**
+   * @param {string} attributes attribute text of a `<section>` tag
+   * @returns {boolean}
+   */
+  static _isUnrevealedSecret(attributes) {
+    const pairs = attributes.matchAll(
+      /([^\s=/"'>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
+    );
+    for (const [, name, double, single, bare] of pairs) {
+      if (name.toLowerCase() !== 'class') continue;
+      // Decode numeric HTML character references (e.g. `&#32;`, `&#x20;`) and
+      // split classes by HTML5 ASCII whitespace only, unlike `\s`.
+      const rawClass = (double ?? single ?? bare ?? '').replace(
+        /&#(x[0-9a-f]+|\d+);/gi,
+        (m, code) => {
+          const cp =
+            code[0] === 'x' || code[0] === 'X'
+              ? parseInt(code.slice(1), 16)
+              : parseInt(code, 10);
+          return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff
+            ? String.fromCodePoint(cp)
+            : m;
+        }
+      );
+      const classes = rawClass.split(/[ \t\r\n\f]+/);
+      return classes.includes('secret') && !classes.includes('revealed');
+    }
+    return false;
+  }
+
+  /**
+   * Convert HTML to Markdown (naive conversion: strip HTML tags, keep text).
+   * Unrevealed secrets are left out, since the result is usually sent to
+   * Archivist.
    * @param {any} value - The value to convert
+   * @param {{ keepSecrets?: boolean }} [opts] keepSecrets: the result is
+   *   saved back to Foundry, where dropping secrets would delete them
    * @returns {string} Plain text
    */
-  static toMarkdownIfHtml(value) {
-    const s = String(value ?? '');
+  static toMarkdownIfHtml(value, { keepSecrets = false } = {}) {
+    const s = keepSecrets
+      ? String(value ?? '')
+      : this.stripUnrevealedSecrets(value);
     if (!s) return '';
     try {
       const br = this._HTML_BREAK;
@@ -2398,8 +2471,9 @@ export class Utils {
   /**
    * Convert a page's extracted text to Markdown for Archivist. A Markdown
    * page (`text.format === 2`) already holds Markdown from `extractPageHtml`,
-   * so it is returned as-is: parsing it as HTML would decode character
-   * references (`&#xa0;`) and read `x<y | y>z` across table cells as a tag.
+   * so only unrevealed secrets are removed: parsing it as HTML would decode
+   * character references (`&#xa0;`) and read `x<y | y>z` across table cells as
+   * a tag.
    * @param {object} page
    * @param {string} [text] text taken from the page (default: extracted)
    * @returns {string}
@@ -2411,7 +2485,9 @@ export class Utils {
       Number(page?.text?.format ?? 0) === 2 &&
       typeof page?.text?.markdown === 'string';
     if (!isMarkdown) return this.toMarkdownIfHtml(value);
-    return value.replace(/\r\n/g, '\n').trim();
+    return this.stripUnrevealedSecrets(value, { markdown: true })
+      .replace(/\r\n/g, '\n')
+      .trim();
   }
 
   /**
