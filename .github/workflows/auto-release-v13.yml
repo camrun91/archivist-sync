@@ -182,7 +182,11 @@ jobs:
         run: |
           # Extract changelog section for this version
           if [ -f CHANGELOG.md ]; then
-            awk "/## \[$VERSION\]/,/## \[/" CHANGELOG.md | sed '$d' > release_notes.md
+            awk -v v="$VERSION" '
+              index($0, "## [" v "]") == 1 { found = 1; print; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > release_notes.md
           fi
 
           # If release notes are empty, use a default message
@@ -235,10 +239,9 @@ jobs:
         env:
           VERSION: ${{ steps.get_version.outputs.VERSION }}
         run: |
-          git tag -d v13-latest 2>/dev/null || true
-          git push origin :refs/tags/v13-latest 2>/dev/null || true
-          git tag -a v13-latest -m "Latest v13 stable release: $VERSION"
-          git push origin v13-latest
+          # Force-update in place so GitHub does not orphan the existing Release into a Draft.
+          git tag -fa v13-latest -m "Latest v13 stable release: $VERSION"
+          git push --force origin refs/tags/v13-latest
 
       - name: Create/Update v13-latest Release
         if: steps.check_release.outputs.exists == 'false'
