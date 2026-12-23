@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0-beta] - 2026-12-22
+
+### Added
+- Edits to a linked Foundry Actor’s description sync back to its Archivist
+  character after a one-second pause. Descriptions projected from Archivist
+  do not trigger a write back, and neither do edits to the notes around an
+  Archivist block. When several GMs are connected, only the active GM's client
+  sends the edit.
+
+### Changed
+- Pathfinder 2e and Starfinder 2e PC exports combine visible biography fields into
+  one description. NPC exports include both the blurb and public notes.
+- Hidden PC biography sections no longer export. These systems hide every section
+  except Appearance by default, so a PC's backstory exports only after you make it
+  visible on the character sheet.
+- Incoming Archivist descriptions go to Pathfinder 2e and Starfinder 2e NPC private
+  notes by default. The next projection removes the Archivist block that 2.2.1
+  left in an NPC's public notes and keeps the GM's own text around it. Until
+  then, exports leave that block out, and live edits to the NPC's public fields
+  send nothing, even if you delete the block yourself, so they cannot replace the
+  Archivist description.
+- Secret blocks that are not revealed to players are left out when Actor, Item,
+  and journal text is prepared for Archivist, including Markdown journal pages.
+
+### Fixed
+- Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the
+  same fields as Pathfinder 2e.
+- In PF2e and SF2e, party, hazard, loot, and vehicle Actors now sync their
+  description to and from `system.details.description`. Actor reads no longer
+  check the nonexistent `system.details.notes.description` field.
+- Outbound sync, including live Actor edits, excludes GM descriptions, NPC private
+  notes, hidden PC biography fields, and unidentified Item descriptions
+  (`description.gm`, `identification.unidentified`).
+- Markdown-to-HTML storage sanitization uses `foundry.utils.cleanHTML` (v14 API)
+  instead of the removed `TextEditor.cleanHTML` helper.
+- Character sync resolves `player_name` from assigned `game.users` when the
+  active system does not define `system.details.player` (pf2e, sf2e, dnd5e).
+- Generic `loot` / `generic` item types map to `equipment` on systems without a
+  native `loot` type (pf2e/sf2e) rather than incorrectly to `treasure`.
+- Removed unused `transformActorsForSync` helper and per-call adapter-registry
+  debug logging.
+
+## [2.2.1] - 2026-12-17
+
+### Fixed
+- Linked Item on an Archivist Item sheet now shows an Item dropped from an
+  Actor or a compendium, and uses that Item's image. A world Item still stores
+  its directory id, so Sync can project its description. Open loads a
+  compendium Item that is not already in memory (#70).
+- Archivist Sync styles no longer change other modules' windows. For
+  example, the Call of Cthulhu 7e Investigator Creation Wizard now sizes its
+  panels correctly while the module is enabled (#65).
+
+## [2.2.0] - 2026-12-15
+
+### Added
+- GMs can create a Foundry v14 Scene from an Archivist map or replace the
+  background of a selected Scene Level while keeping existing Scene dimensions,
+  grid, walls, and tokens.
+- Map exports support overlays, fog, and calibrated grids. Foundry stores a
+  local copy of the imported PNG, and private exports require confirmation.
+
 ### Fixed
 - Journal tables keep their rows and columns in both sync directions: when
   imported or updated from Archivist in Foundry, and when a Foundry journal

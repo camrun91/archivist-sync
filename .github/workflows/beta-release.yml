@@ -97,7 +97,11 @@ jobs:
 
           # Try to extract changelog section for this version
           if [ -f CHANGELOG.md ]; then
-            awk "/## \[$VERSION\]/,/## \[/" CHANGELOG.md | sed '$d' > release_notes.md
+            awk -v v="$VERSION" '
+              index($0, "## [" v "]") == 1 { found = 1; print; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > release_notes.md
           fi
 
           # If release notes are empty or don't exist, use a default message
@@ -144,13 +148,11 @@ jobs:
 
       - name: Update beta-latest tag
         run: |
-          # Delete the old beta-latest tag (both locally and remotely)
-          git tag -d beta-latest 2>/dev/null || true
-          git push origin :refs/tags/beta-latest 2>/dev/null || true
-
-          # Create new beta-latest tag pointing to current commit
-          git tag -a beta-latest -m "Latest beta release: ${{ steps.get_version.outputs.BETA_VERSION }}"
-          git push origin beta-latest
+          # Force-update beta-latest in place instead of deleting the remote tag,
+          # so GitHub keeps the existing Release attached instead of orphaning it
+          # into a Draft on every run.
+          git tag -fa beta-latest -m "Latest beta release: ${{ steps.get_version.outputs.BETA_VERSION }}"
+          git push --force origin refs/tags/beta-latest
 
           echo "✅ Updated beta-latest tag to point to ${{ steps.get_version.outputs.BETA_VERSION }}"
 

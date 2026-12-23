@@ -27,22 +27,31 @@ const common = {
   JournalEntry: [{ path: 'pages.0.text.content', weight: 100, html: true }],
 };
 
+// PF2e and SF2e share one actor data model. Each system gets its own arrays so
+// a runtime archivist:registerSlot push for one never shows up in the other.
+function createPf2eSlots() {
+  return {
+    Actor: [
+      // PCs: prefer backstory; NPCs: prefer privateNotes, so players with limited
+      // permission never see Archivist text; party, hazard, loot and vehicle:
+      // description. Since we can't branch here by type, push all three above
+      // the common fields and let the resolver keep only paths that exist.
+      { path: 'system.details.biography.backstory', weight: 120, html: true },
+      { path: 'system.details.privateNotes', weight: 115, html: true },
+      { path: 'system.details.description', weight: 110, html: true },
+      ...common.Actor,
+    ],
+    Item: [...common.Item],
+    Scene: [...common.Scene],
+    JournalEntry: [...common.JournalEntry],
+  };
+}
+
 /** @type {Record<string, { id: string, slots: Record<DocType, SlotCandidate[]> }>} */
 const registry = {
   dnd5e: { id: 'dnd5e', slots: common },
-  pf2e: {
-    id: 'pf2e',
-    slots: {
-      ...common,
-      Actor: [
-        // PCs: prefer backstory; NPCs: prefer publicNotes. Since we can't branch here by type,
-        // push both higher than common fields and let scoring select based on existing content.
-        { path: 'system.details.biography.backstory', weight: 120, html: true },
-        { path: 'system.details.publicNotes', weight: 115, html: true },
-        ...common.Actor,
-      ],
-    },
-  },
+  pf2e: { id: 'pf2e', slots: createPf2eSlots() },
+  sf2e: { id: 'sf2e', slots: createPf2eSlots() },
   // Daggerheart (Foundryborne) keeps prose in a different shape than the
   // dnd5e-style `system.details.*` tree: PCs use `system.biography.*`, while
   // every actor type whose data model is flagged isNPC (adversary, npc,
@@ -68,19 +77,19 @@ const registry = {
   },
 };
 
-export function getAdapter() {
+export function getAdapter({ silent = false } = {}) {
   try {
-    const sid = game.system?.id || '';
-    console.log('[Projection.AdapterRegistry] getAdapter for system:', sid);
-    return registry[sid] || null;
+    const sid = String(game.system?.id || '').toLowerCase();
+    return Object.hasOwn(registry, sid) ? registry[sid] : null;
   } catch (_) {
     return null;
   }
 }
 
-export function getCandidates(docType) {
-  const a = getAdapter();
+export function getCandidates(docType, { silent = false } = {}) {
+  const a = getAdapter({ silent });
   const slots = a?.slots?.[docType] || null;
+  if (silent) return slots;
   if (!slots) {
     console.warn('[Projection.AdapterRegistry] No candidates for', {
       system: a?.id,
@@ -99,13 +108,16 @@ export function getCandidates(docType) {
 // Allow external modules to register candidates at runtime
 Hooks.on('archivist:registerSlot', (systemId, docType, candidate) => {
   try {
-    if (!systemId || !docType || !candidate) return;
-    const rec = registry[systemId] || {
-      id: systemId,
-      slots: { Actor: [], Item: [], Scene: [], JournalEntry: [] },
-    };
+    const sid = String(systemId || '').toLowerCase();
+    if (!sid || !docType || !candidate) return;
+    const rec = Object.hasOwn(registry, sid)
+      ? registry[sid]
+      : {
+          id: sid,
+          slots: { Actor: [], Item: [], Scene: [], JournalEntry: [] },
+        };
     (rec.slots[docType] ||= []).push(candidate);
-    registry[systemId] = rec;
+    registry[sid] = rec;
   } catch (_) {
     /* ignore */
   }

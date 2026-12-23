@@ -10,7 +10,7 @@
 
         /* Hub button removed */
 
-        .messages {
+        .archivist-chat .messages {
             flex: 1;
             overflow: auto;
             border: 1px solid var(--arch-border, rgba(255, 255, 255, .12));
@@ -19,7 +19,7 @@
             background: var(--arch-panel, rgba(255, 255, 255, .03));
         }
 
-        .msg {
+        .archivist-chat .msg {
             margin: 8px 0;
             display: grid;
             grid-template-columns: 1fr;
@@ -28,12 +28,12 @@
             align-items: start;
         }
 
-        .msg .from {
+        .archivist-chat .msg .from {
             font-weight: 400;
             color: var(--arch-text-muted);
         }
 
-        .msg .bubble {
+        .archivist-chat .msg .bubble {
             background: var(--arch-bg-alt);
             border: 1px solid var(--arch-border);
             border-radius: 6px;
@@ -48,18 +48,18 @@
             /* lighter weight for readability */
         }
 
-        .msg .bubble :where(p, ul, ol) {
+        .archivist-chat .msg .bubble :where(p, ul, ol) {
             margin: 0 0 0.5em 0;
         }
 
-        .msg .bubble ul {
+        .archivist-chat .msg .bubble ul {
             padding-left: 0 !important;
             margin-left: 0 !important;
             list-style: disc;
             list-style-position: inside;
         }
 
-        .msg .bubble ol {
+        .archivist-chat .msg .bubble ol {
             padding-left: 0 !important;
             margin-left: 0 !important;
             list-style: decimal;
@@ -67,40 +67,40 @@
         }
 
         /* Override any enriched HTML styles */
-        .msg .bubble ul li,
-        .msg .bubble ol li {
+        .archivist-chat .msg .bubble ul li,
+        .archivist-chat .msg .bubble ol li {
             padding-left: 0 !important;
             margin-left: 0 !important;
         }
 
-        .msg .bubble code {
+        .archivist-chat .msg .bubble code {
             background: rgba(0, 0, 0, .06);
             padding: 0 .2em;
             border-radius: 3px;
         }
 
-        .msg .bubble pre {
+        .archivist-chat .msg .bubble pre {
             background: rgba(0, 0, 0, .06);
             padding: .5em;
             border-radius: 6px;
             overflow: auto;
         }
 
-        .msg .bubble blockquote {
+        .archivist-chat .msg .bubble blockquote {
             border-left: 3px solid var(--arch-border);
             margin: 0 0 .5em;
             padding: .25em .5em;
             color: var(--arch-text-muted);
         }
 
-        .msg .actions {
+        .archivist-chat .msg .actions {
             display: flex;
             justify-content: flex-end;
             gap: 6px;
             margin-top: 4px;
         }
 
-        .copy-btn {
+        .archivist-chat .copy-btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -113,18 +113,18 @@
             cursor: pointer;
         }
 
-        .copy-btn:hover {
+        .archivist-chat .copy-btn:hover {
             filter: brightness(1.1);
         }
 
-        .composer {
+        .archivist-chat .composer {
             display: grid;
             grid-template-columns: 1fr auto;
             gap: 6px;
             align-items: center;
         }
 
-        .composer .ask-input {
+        .archivist-chat .composer .ask-input {
             flex: 1;
             min-height: 60px;
             /* more room for long questions */
@@ -140,11 +140,11 @@
             overflow: auto;
         }
 
-        .composer .ask-input::placeholder {
+        .archivist-chat .composer .ask-input::placeholder {
             color: var(--arch-text-muted);
         }
 
-        .composer .send-btn {
+        .archivist-chat .composer .send-btn {
             width: 32px;
             height: 32px;
             display: inline-flex;
@@ -157,23 +157,23 @@
             cursor: pointer;
         }
 
-        .typing .dot {
+        .archivist-chat .typing .dot {
             display: inline-block;
-            animation: blink 1.2s infinite ease-in-out;
+            animation: archivist-sync-blink 1.2s infinite ease-in-out;
             margin-right: 2px;
             color: var(--arch-text-muted);
             font-size: 16px;
         }
 
-        .typing .dot:nth-child(2) {
+        .archivist-chat .typing .dot:nth-child(2) {
             animation-delay: .2s;
         }
 
-        .typing .dot:nth-child(3) {
+        .archivist-chat .typing .dot:nth-child(3) {
             animation-delay: .4s;
         }
 
-        @keyframes blink {
+        @keyframes archivist-sync-blink {
 
             0%,
             80%,

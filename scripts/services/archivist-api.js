@@ -2,6 +2,28 @@ import { CONFIG } from '../modules/config.js';
 import { Utils } from '../modules/utils.js';
 
 /**
+ * Wait `ms`, or until `signal` aborts.
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+function wait(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
+}
+
+/**
  * Service class for handling all Archivist API interactions
  */
 export class ArchivistApiService {
@@ -223,12 +245,30 @@ export class ArchivistApiService {
 
   /**
    * Internal fetch helper
+   *
+   * `signal` and `shouldRetry` only prevent attempts that have not started. An
+   * attempt already sent always runs to its response, because aborting it would
+   * hide whether the server applied it.
    * @param {string} apiKey
    * @param {string} path - path starting with '/'
-   * @param {RequestInit & { rawResponse?: boolean, maxRetries?: number }} options
+   * @param {RequestInit & { rawResponse?: boolean, maxRetries?: number,
+   *   signal?: AbortSignal, shouldRetry?: () => boolean }} options
+   *   signal: ends any wait and prevents further attempts;
+   *   shouldRetry: checked before each retry
    * @returns {Promise<any>}
+   * @throws {Error} with `isCancelled` set when either one stops the request
    */
-  async _request(apiKey, path, { rawResponse = false, maxRetries = 10, ...options } = {}) {
+  async _request(
+    apiKey,
+    path,
+    {
+      rawResponse = false,
+      maxRetries = 10,
+      signal,
+      shouldRetry = () => true,
+      ...options
+    } = {}
+  ) {
     const headers = this._createHeaders(apiKey, options);
     const url = `${this.baseUrl}${path}`;
     let attempt = 0;
@@ -264,7 +304,7 @@ export class ArchivistApiService {
 
       const waitMs = Math.max(0, this._lastWriteAtMs + minSpacingMs - now);
       if (waitMs > 0) {
-        await new Promise((r) => setTimeout(r, waitMs));
+        await wait(waitMs, signal);
       }
 
       this._lastWriteAtMs = Date.now();
@@ -287,6 +327,11 @@ export class ArchivistApiService {
     const useKeepalive = isWrite && bodySize < 60000;
 
     while (attempt <= maxRetries) {
+      if (signal?.aborted || !shouldRetry()) {
+        const error = new Error(`${method} ${path} was cancelled`);
+        error.isCancelled = true;
+        throw error;
+      }
       try {
         const fetchOptions = {
           ...options,
@@ -335,7 +380,7 @@ export class ArchivistApiService {
         console.warn(
           `${CONFIG.MODULE_TITLE} | Rate limited (429) on ${method} ${path}, attempt ${attempt}/${maxRetries}, retrying in ${delay}ms`
         );
-        await new Promise((r) => setTimeout(r, delay));
+        await wait(delay, signal);
       } catch (error) {
         if (
           error.name === 'TypeError' &&
@@ -360,7 +405,7 @@ export class ArchivistApiService {
             `${CONFIG.MODULE_TITLE} | Network error on ${method} ${path}, attempt ${attempt}/${maxRetries}, retrying in ${delay}ms:`,
             error.message
           );
-          await new Promise((r) => setTimeout(r, delay));
+          await wait(delay, signal);
         } else {
           // Other errors should not be retried
           throw error;
@@ -685,8 +730,10 @@ export class ArchivistApiService {
    * @param {string} apiKey
    * @param {string} characterId
    * @param {object} payload
+   * @param {{ signal?: AbortSignal, shouldRetry?: () => boolean }} [retryOptions]
+   *   see `_request`; a stopped update returns `{ success: false, cancelled: true }`
    */
-  async updateCharacter(apiKey, characterId, payload) {
+  async updateCharacter(apiKey, characterId, payload, retryOptions = {}) {
     const entityName =
       payload?.character_name || payload?.name || 'Unknown Character';
     try {
@@ -697,10 +744,13 @@ export class ArchivistApiService {
         {
           method: 'PATCH',
           body: JSON.stringify(norm),
+          ...retryOptions,
         }
       );
       return { success: true, data };
     } catch (error) {
+      if (error.isCancelled)
+        return { success: false, cancelled: true, message: error.message };
       const isDescriptionTooLong = error.isDescriptionTooLong === true;
       console.error(`${CONFIG.MODULE_TITLE} | Failed to update character:`, {
         error: error.message,

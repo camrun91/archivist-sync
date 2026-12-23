@@ -1,4 +1,25 @@
 import { CONFIG } from './config.js';
+import { removeArchivistSection } from './projection/merge.js';
+
+const RESTRICTED_DESCRIPTION_PATH =
+  /(^|\.)(description\.gm|identification\.unidentified|privateNotes)(\.|$)/i;
+
+const PF2E_PC_BIOGRAPHY_FIELDS = [
+  { key: 'appearance', label: 'Appearance', visibilityGroup: 'appearance' },
+  { key: 'backstory', label: 'Backstory', visibilityGroup: 'backstory' },
+  { key: 'beliefs', label: 'Beliefs', visibilityGroup: 'personality' },
+  { key: 'edicts', label: 'Edicts', visibilityGroup: 'personality' },
+  { key: 'anathema', label: 'Anathema', visibilityGroup: 'personality' },
+  { key: 'allies', label: 'Allies', visibilityGroup: 'campaign' },
+  { key: 'enemies', label: 'Enemies', visibilityGroup: 'campaign' },
+  { key: 'organizations', label: 'Organizations', visibilityGroup: 'campaign' },
+  { key: 'campaignNotes', label: 'Campaign Notes', visibilityGroup: 'campaign' },
+];
+
+const PF2E_NPC_PUBLIC_DESCRIPTION_PATHS = [
+  'system.details.blurb',
+  'system.details.publicNotes',
+];
 
 /** Daggerheart actor types whose data model exposes a bare `system.description`. */
 const DAGGERHEART_DESCRIPTION_TYPES = new Set([
@@ -7,6 +28,12 @@ const DAGGERHEART_DESCRIPTION_TYPES = new Set([
   'environment',
   'party',
 ]);
+
+/** Systems sharing the PF2e actor data model. */
+const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
+
+/** PF2e-family actor types whose data model exposes `system.details.description`. */
+const PF2E_DESCRIPTION_TYPES = new Set(['party', 'hazard', 'loot', 'vehicle']);
 
 /**
  * Utility functions for Archivist Sync Module
@@ -92,13 +119,41 @@ export class Utils {
       } catch (_) {}
       return String(path)
         .split('.')
-        .reduce((acc, k) => (acc && k in acc ? acc[k] : undefined), o);
+        .reduce((acc, k) => acc?.[k], o);
     };
     for (const p of paths) {
       const v = get(obj, p);
       if (typeof v === 'string' && v.trim()) return v;
     }
     return '';
+  }
+
+  /** True in systems that share the PF2e actor data model. */
+  static isPf2eFamily() {
+    return PF2E_FAMILY_SYSTEMS.has(this.getSystemId());
+  }
+
+  static isRestrictedDescriptionPath(path) {
+    return typeof path === 'string' && RESTRICTED_DESCRIPTION_PATH.test(path);
+  }
+
+  /**
+   * Fields combined into one outbound description, in order, for Actor types
+   * that export more than one field. PC fields hidden by
+   * `biography.visibility` are left out.
+   * @param {Actor} actor
+   * @returns {string[]|null} null when the Actor exports a single field
+   */
+  static getComposedDescriptionPaths(actor) {
+    if (!this.isPf2eFamily()) return null;
+    const actorType = String(actor?.type || '').toLowerCase();
+    if (actorType === 'npc') return [...PF2E_NPC_PUBLIC_DESCRIPTION_PATHS];
+    if (actorType !== 'character') return null;
+    const visibility = actor?.system?.details?.biography?.visibility;
+    return PF2E_PC_BIOGRAPHY_FIELDS.filter(
+      ({ key, visibilityGroup }) =>
+        visibility?.[visibilityGroup] !== false && visibility?.[key] !== false
+    ).map(({ key }) => `system.details.biography.${key}`);
   }
 
   /**
@@ -108,69 +163,76 @@ export class Utils {
    */
   static getActorDescriptionReadPaths(actor) {
     const sysId = this.getSystemId();
-    const isPC = String(actor?.type || '').toLowerCase() === 'character';
-    const isNPC = String(actor?.type || '').toLowerCase() === 'npc';
+    const actorType = String(actor?.type || '').toLowerCase();
+    const isPC = actorType === 'character';
+    let paths;
 
-    if (sysId === 'dnd5e')
-      return [
+    if (sysId === 'dnd5e') {
+      paths = [
         'system.details.biography.value',
         'system.details.biography.public',
         'system.description.value',
       ];
-
-    if (sysId === 'pf2e') {
-      if (isPC)
-        return [
+    } else if (this.isPf2eFamily()) {
+      if (isPC) {
+        paths = [
+          ...PF2E_PC_BIOGRAPHY_FIELDS.map(
+            ({ key }) => `system.details.biography.${key}`
+          ),
+          'system.details.publicNotes',
+          'system.description.value',
+        ];
+      } else if (actorType === 'npc') {
+        paths = [
+          ...PF2E_NPC_PUBLIC_DESCRIPTION_PATHS,
+          'system.description.value',
+        ];
+      } else if (PF2E_DESCRIPTION_TYPES.has(actorType)) {
+        paths = [
+          'system.details.description',
+          'system.details.publicNotes',
+          'system.description.value',
+        ];
+      } else {
+        paths = [
           'system.details.biography.backstory',
           'system.details.publicNotes',
+          'system.details.description',
           'system.description.value',
         ];
-      if (isNPC)
-        return [
-          'system.details.publicNotes',
-          'system.details.notes.description',
-          'system.description.value',
-        ];
-      return [
-        'system.details.biography.backstory',
-        'system.details.publicNotes',
-        'system.details.notes.description',
-        'system.description.value',
-      ];
-    }
-
-    // Daggerheart (Foundryborne): PCs keep prose under system.biography.*,
-    // while the isNPC data models (adversary, npc, environment, party) expose a
-    // bare system.description. Companions have neither; do not invent a path.
-    if (sysId === 'daggerheart') {
-      if (isPC)
-        return [
+      }
+    } else if (sysId === 'daggerheart') {
+      // Daggerheart (Foundryborne): PCs keep prose under system.biography.*,
+      // while the isNPC data models (adversary, npc, environment, party) expose a
+      // bare system.description. Companions have neither; do not invent a path.
+      if (isPC) {
+        paths = [
           'system.biography.background',
           'system.biography.connections',
           'system.description',
         ];
-      if (
-        DAGGERHEART_DESCRIPTION_TYPES.has(
-          String(actor?.type || '').toLowerCase()
-        )
-      )
-        return [
+      } else if (DAGGERHEART_DESCRIPTION_TYPES.has(actorType)) {
+        paths = [
           'system.description',
           'system.notes',
           'system.biography.background',
         ];
-      return [];
+      } else {
+        paths = [];
+      }
+    } else {
+      paths = [
+        'system.details.biography.value',
+        'system.details.biography.public',
+        'system.details.biography',
+        'system.description.value',
+        'system.details.description',
+        'system.details.publicNotes',
+        'system.description',
+      ];
     }
 
-    // Generic fallbacks
-    return [
-      'system.details.biography.value',
-      'system.details.biography.public',
-      'system.description.value',
-      'system.details.description',
-      'system.details.publicNotes',
-      'system.description',
-    ];
+    return paths.filter((path) => !this.isRestrictedDescriptionPath(path));
   }
 
   /**
@@ -180,15 +242,16 @@ export class Utils {
    */
   static getActorDescriptionWritePath(actor) {
     const sysId = this.getSystemId();
-    const isPC = String(actor?.type || '').toLowerCase() === 'character';
-    const isNPC = String(actor?.type || '').toLowerCase() === 'npc';
+    const actorType = String(actor?.type || '').toLowerCase();
 
     if (sysId === 'dnd5e') return 'system.details.biography.value';
 
-    if (sysId === 'pf2e') {
-      if (isPC) return 'system.details.biography.backstory';
-      if (isNPC) return 'system.details.publicNotes';
-      return 'system.details.publicNotes';
+    if (this.isPf2eFamily()) {
+      if (actorType === 'character')
+        return 'system.details.biography.backstory';
+      if (PF2E_DESCRIPTION_TYPES.has(actorType))
+        return 'system.details.description';
+      return 'system.details.privateNotes';
     }
 
     // Daggerheart (Foundryborne). Must stay in sync with the projection adapter
@@ -196,12 +259,8 @@ export class Utils {
     // read never looks. Companions have no prose field — return null so the
     // caller reports that rather than updating a non-schema path.
     if (sysId === 'daggerheart') {
-      if (isPC) return 'system.biography.background';
-      if (
-        DAGGERHEART_DESCRIPTION_TYPES.has(
-          String(actor?.type || '').toLowerCase()
-        )
-      )
+      if (actorType === 'character') return 'system.biography.background';
+      if (DAGGERHEART_DESCRIPTION_TYPES.has(actorType))
         return 'system.description';
       return null;
     }
@@ -216,46 +275,99 @@ export class Utils {
    * @returns {string}
    */
   static readActorDescription(actor) {
-    const sysId = this.getSystemId();
     const actorType = String(actor?.type || '').toLowerCase();
-    const paths = this.getActorDescriptionReadPaths(actor);
-    try {
-      console.log(
-        '[Utils.readActorDescription] Discovering actor description',
-        {
-          system: sysId,
-          actorId: actor?.id,
-          actorName: actor?.name,
-          actorType,
-          paths,
+    let paths = this.getActorDescriptionReadPaths(actor);
+    const composed = this.getComposedDescriptionPaths(actor);
+
+    if (composed && actorType === 'character') {
+      const biography = actor?.system?.details?.biography;
+      const sections = [];
+      for (const { key, label } of PF2E_PC_BIOGRAPHY_FIELDS) {
+        if (!composed.includes(`system.details.biography.${key}`)) continue;
+
+        const raw = biography?.[key];
+        let text = '';
+        if (Array.isArray(raw)) {
+          text = raw
+            .filter((item) => typeof item === 'string' && item.trim())
+            .map((item) => this.toMarkdownIfHtml(item.trim()))
+            .filter(Boolean)
+            .map((item) => `- ${item}`)
+            .join('\n');
+        } else if (typeof raw === 'string' && raw.trim()) {
+          text = this.toMarkdownIfHtml(raw);
         }
-      );
-    } catch (_) {}
-    const get = (o, p) => {
-      try {
-        if (foundry?.utils?.getProperty) return foundry.utils.getProperty(o, p);
-      } catch (_) {}
-      return String(p)
-        .split('.')
-        .reduce((acc, k) => (acc && k in acc ? acc[k] : undefined), o);
-    };
-    let selectedPath = null;
-    let raw = '';
-    for (const p of paths) {
-      const v = get(actor, p);
-      if (typeof v === 'string' && v.trim()) {
-        selectedPath = p;
-        raw = v;
-        break;
+        if (text) sections.push(`## ${label}\n\n${text}`);
       }
+      if (sections.length) return sections.join('\n\n');
+      paths = paths.filter(
+        (path) => !path.startsWith('system.details.biography.')
+      );
+    } else if (composed) {
+      const description = composed
+        .map((path) =>
+          // 2.2.1 projected Archivist text into NPC public notes.
+          this.toMarkdownIfHtml(
+            removeArchivistSection(this.pickFirstProperty(actor, [path]))
+          )
+        )
+        .filter(Boolean)
+        .join('\n\n');
+      if (description) return description;
+      paths = paths.filter((path) => !composed.includes(path));
     }
-    try {
-      console.log('[Utils.readActorDescription] Selected path', {
-        selectedPath: selectedPath || 'none',
-        length: String(raw || '').length,
-        preview: String(raw || '').slice(0, 120),
-      });
-    } catch (_) {}
+
+    const safePaths = paths.filter(
+      (p) => !this.isPrivateDescriptionPath(p)
+    );
+    return this.toMarkdownIfHtml(this.pickFirstProperty(actor, safePaths));
+  }
+
+  /**
+   * True when a dot-path must not be read or projected (GM / unidentified / secret fields).
+   * @param {string} path
+   * @returns {boolean}
+   */
+  static isPrivateDescriptionPath(path) {
+    const normalized = String(path || '').toLowerCase();
+    if (!normalized) return false;
+    if (
+      normalized.includes('description.gm') ||
+      normalized.includes('identification.unidentified')
+    ) {
+      return true;
+    }
+    const forbidden =
+      /^(gm|gmnotes|privatenotes|private|secret|hidden|unidentified)$/i;
+    return normalized.split('.').some((seg) => forbidden.test(seg));
+  }
+
+  /**
+   * PF2e/SF2e items that are not identified expose placeholder text on prepared data.
+   * @param {Item} item
+   * @returns {boolean}
+   */
+  static isUnidentifiedItem(item) {
+    if (item?.isIdentified === false) return true;
+    const status = String(
+      item?.system?.identification?.status ??
+        item?._source?.system?.identification?.status ??
+        ''
+    ).toLowerCase();
+    return status === 'unidentified';
+  }
+
+  /**
+   * Read the public Item description for API ingest (never GM or unidentified text).
+   * @param {Item} item
+   * @returns {string} Markdown-like plain text
+   */
+  static readItemDescription(item) {
+    if (this.isUnidentifiedItem(item)) return '';
+    const desc = item?.system?.description;
+    let raw = '';
+    if (typeof desc === 'string') raw = desc;
+    else if (typeof desc?.value === 'string') raw = desc.value;
     return this.toMarkdownIfHtml(raw);
   }
 
@@ -459,25 +571,27 @@ export class Utils {
         return null;
       };
 
-      // Common normalizations and aliases across systems
-      // Prefer system-specific types when available (e.g., PF2e uses 'treasure' instead of 'loot')
-      const alias = pick(
-        [
-          // Loot-like
-          raw.match(/loot|treasure|generic/) ? 'treasure' : null,
-          // Equipment/armor/weapons
-          raw.match(/^armor|^equipment/) ? 'equipment' : null,
-          raw.match(/weapon/) ? 'weapon' : null,
-          // Consumables
-          raw.match(/consum/) ? 'consumable' : null,
-          // Containers
-          raw.match(/pack|bag|backpack/) ? 'backpack' : null,
-          // Others
-          raw.match(/feat|ability/) ? 'feat' : null,
-          raw.match(/tool/) ? 'tool' : null,
-          raw.match(/spell/) ? 'spell' : null,
-        ].filter(Boolean)
-      );
+      // Common normalizations and aliases across systems.
+      // PF2e/SF2e use `equipment` / `treasure` (no native `loot`); dnd5e has `loot`.
+      let alias = null;
+      if (raw.match(/loot|generic/)) {
+        alias = pick(['loot', 'equipment']);
+      } else if (raw.match(/treasure/)) {
+        alias = pick(['treasure', 'loot']);
+      }
+      if (!alias) {
+        alias = pick(
+          [
+            raw.match(/^armor|^equipment/) ? 'equipment' : null,
+            raw.match(/weapon/) ? 'weapon' : null,
+            raw.match(/consum/) ? 'consumable' : null,
+            raw.match(/pack|bag|backpack/) ? 'backpack' : null,
+            raw.match(/feat|ability/) ? 'feat' : null,
+            raw.match(/tool/) ? 'tool' : null,
+            raw.match(/spell/) ? 'spell' : null,
+          ].filter(Boolean)
+        );
+      }
       if (alias) {
         console.log('[Utils.resolveItemType] Found alias match:', alias);
         return alias;
@@ -599,12 +713,81 @@ export class Utils {
   }
 
   /**
-   * Convert HTML to Markdown (naive conversion: strip HTML tags, keep text)
+   * Remove Foundry secret blocks that are not revealed to players. A block
+   * that never closes runs to the end of the text, as it does in a browser.
+   * @param {string} html
+   * @param {{ markdown?: boolean }} [opts] markdown: the text is Markdown with
+   *   inline HTML, where a stray `<` as in `x<y` must not hide a later block
+   * @returns {string}
+   */
+  static stripUnrevealedSecrets(html, { markdown = false } = {}) {
+    const source = String(html ?? '');
+    // Same length, so tag offsets still point into `source`.
+    const scanned = markdown
+      ? source.replace(/<(?!\/?section\b|!--)/gi, ' ')
+      : source;
+    let visible = '';
+    let cursor = 0;
+    let depth = 0;
+    for (const tag of this._scanHtmlTags(scanned)) {
+      if (tag.name.toLowerCase() !== 'section') continue;
+      // A name must end at a tag boundary: `<section:x>` is not `<section>`.
+      if (tag.rest && !/^[ \t\r\n\f/]/.test(tag.rest)) continue;
+      if (depth) {
+        depth += tag.slash ? -1 : 1;
+      } else {
+        if (tag.slash || !this._isUnrevealedSecret(tag.rest)) continue;
+        visible += source.slice(cursor, tag.index);
+        depth = 1;
+      }
+      cursor = tag.end;
+    }
+    return depth ? visible : visible + source.slice(cursor);
+  }
+
+  /**
+   * @param {string} attributes attribute text of a `<section>` tag
+   * @returns {boolean}
+   */
+  static _isUnrevealedSecret(attributes) {
+    const pairs = attributes.matchAll(
+      /([^\s=/"'>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
+    );
+    for (const [, name, double, single, bare] of pairs) {
+      if (name.toLowerCase() !== 'class') continue;
+      // Decode numeric HTML character references (e.g. `&#32;`, `&#x20;`) and
+      // split classes by HTML5 ASCII whitespace only, unlike `\s`.
+      const rawClass = (double ?? single ?? bare ?? '').replace(
+        /&#(x[0-9a-f]+|\d+);/gi,
+        (m, code) => {
+          const cp =
+            code[0] === 'x' || code[0] === 'X'
+              ? parseInt(code.slice(1), 16)
+              : parseInt(code, 10);
+          return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff
+            ? String.fromCodePoint(cp)
+            : m;
+        }
+      );
+      const classes = rawClass.split(/[ \t\r\n\f]+/);
+      return classes.includes('secret') && !classes.includes('revealed');
+    }
+    return false;
+  }
+
+  /**
+   * Convert HTML to Markdown (naive conversion: strip HTML tags, keep text).
+   * Unrevealed secrets are left out, since the result is usually sent to
+   * Archivist.
    * @param {any} value - The value to convert
+   * @param {{ keepSecrets?: boolean }} [opts] keepSecrets: the result is
+   *   saved back to Foundry, where dropping secrets would delete them
    * @returns {string} Plain text
    */
-  static toMarkdownIfHtml(value) {
-    const s = String(value ?? '');
+  static toMarkdownIfHtml(value, { keepSecrets = false } = {}) {
+    const s = keepSecrets
+      ? String(value ?? '')
+      : this.stripUnrevealedSecrets(value);
     if (!s) return '';
     try {
       const br = this._HTML_BREAK;
@@ -1100,7 +1283,7 @@ export class Utils {
    * Convert Markdown to sanitized HTML suitable for storage in Actor/Item fields.
    * - Prefer a global MarkdownIt instance if available
    * - Fall back to a minimal converter for basic syntax
-   * - Always sanitize with Foundry's TextEditor.cleanHTML
+   * - Always sanitize with foundry.utils.cleanHTML
    * @param {string} markdown
    * @returns {string} sanitized HTML
    */
@@ -1789,8 +1972,8 @@ export class Utils {
     const md = String(markdown ?? '');
     try {
       if (this.looksLikeStoredHtml(md)) {
-        return foundry?.utils?.TextEditor?.cleanHTML
-          ? foundry.utils.TextEditor.cleanHTML(md)
+        return foundry?.utils?.cleanHTML
+          ? foundry.utils.cleanHTML(md)
           : md;
       }
 
@@ -1817,8 +2000,8 @@ export class Utils {
         // those as literal '# ' and '- ' text.
         rawHtml = this._renderMarkdownFallback(md);
       }
-      return foundry?.utils?.TextEditor?.cleanHTML
-        ? foundry.utils.TextEditor.cleanHTML(rawHtml)
+      return foundry?.utils?.cleanHTML
+        ? foundry.utils.cleanHTML(rawHtml)
         : rawHtml;
     } catch (_) {
       return String(markdown || '');
@@ -1896,23 +2079,64 @@ export class Utils {
   }
 
   /**
-   * Transform actor data for API synchronization
-   * @param {Array} actors - Array of Foundry actor objects
-   * @returns {Array} Array of transformed character data
+   * Resolve the player display name for a Foundry Actor (system-agnostic).
+   * @param {Actor} actor
+   * @returns {string}
    */
-  static transformActorsForSync(actors) {
-    return actors.map((actor) => {
-      const desc = this.readActorDescription(actor);
-      return {
-        foundryId: actor.id,
-        name: actor.name,
-        type: actor.type,
-        description: desc,
-        level: actor.system?.details?.level || 1,
-        race: actor.system?.details?.race || '',
-        class: actor.system?.details?.class || '',
-      };
-    });
+  static resolveActorPlayerName(actor) {
+    const direct = actor?.system?.details?.player;
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+
+    const actorId = actor?.id;
+    if (!actorId) return '';
+
+    const ownerLevel =
+      globalThis.CONST?.DOCUMENT_OWNERSHIP_LEVELS?.OWNER ?? 3;
+    const users = (() => {
+      try {
+        const collection = game?.users;
+        if (!collection) return [];
+        if (Array.isArray(collection)) return collection;
+        if (Array.isArray(collection.contents)) return collection.contents;
+        if (typeof collection[Symbol.iterator] === 'function')
+          return [...collection];
+        return [];
+      } catch (_) {
+        return [];
+      }
+    })();
+
+    const nonGmUsers = users.filter((user) => !user?.isGM);
+
+    for (const user of nonGmUsers) {
+      const linked = user?.character;
+      const linkedId =
+        typeof linked === 'object' && linked != null ? linked?.id : linked;
+      if (linkedId && linkedId === actorId) {
+        return String(user?.name || '').trim();
+      }
+    }
+
+    if (String(actor?.type || '').toLowerCase() === 'character') {
+      const explicitOwners = nonGmUsers.filter(
+        (user) => actor?.ownership?.[user.id] === ownerLevel
+      );
+      if (explicitOwners.length === 1) {
+        return String(explicitOwners[0]?.name || '').trim();
+      }
+      if (explicitOwners.length > 1) return '';
+
+      const permittedOwners = nonGmUsers.filter(
+        (user) =>
+          typeof actor?.testUserPermission === 'function' &&
+          actor.testUserPermission(user, 'OWNER')
+      );
+      if (permittedOwners.length === 1) {
+        return String(permittedOwners[0]?.name || '').trim();
+      }
+    }
+
+    return '';
   }
 
   /**
@@ -1936,7 +2160,7 @@ export class Utils {
     // readActorDescription already converted it to Markdown.
     return this.markMarkdownPayload({
       character_name: actor.name,
-      player_name: actor?.system?.details?.player || '',
+      player_name: this.resolveActorPlayerName(actor),
       description,
       type: isPC ? 'PC' : 'NPC',
       campaign_id: worldId,
@@ -2247,8 +2471,9 @@ export class Utils {
   /**
    * Convert a page's extracted text to Markdown for Archivist. A Markdown
    * page (`text.format === 2`) already holds Markdown from `extractPageHtml`,
-   * so it is returned as-is: parsing it as HTML would decode character
-   * references (`&#xa0;`) and read `x<y | y>z` across table cells as a tag.
+   * so only unrevealed secrets are removed: parsing it as HTML would decode
+   * character references (`&#xa0;`) and read `x<y | y>z` across table cells as
+   * a tag.
    * @param {object} page
    * @param {string} [text] text taken from the page (default: extracted)
    * @returns {string}
@@ -2260,7 +2485,9 @@ export class Utils {
       Number(page?.text?.format ?? 0) === 2 &&
       typeof page?.text?.markdown === 'string';
     if (!isMarkdown) return this.toMarkdownIfHtml(value);
-    return value.replace(/\r\n/g, '\n').trim();
+    return this.stripUnrevealedSecrets(value, { markdown: true })
+      .replace(/\r\n/g, '\n')
+      .trim();
   }
 
   /**
@@ -2592,7 +2819,26 @@ export class Utils {
         if (Object.keys(updates).length) {
           await existing.update(updates, { render: false });
         }
-        await this.ensureJournalTextPage(existing, html);
+        // Keep the local document links an adopted journal page already has,
+        // as a sync from Archivist does. Imported lazily: journal-links.js
+        // imports this module.
+        let nextHtml = html;
+        if (normalizedType === 'journal' && html) {
+          try {
+            const page = (existing.pages?.contents || []).find(
+              (p) => p.type === 'text'
+            );
+            if (page) {
+              const { restoreJournalLinks } = await import(
+                './journal-links.js'
+              );
+              nextHtml = restoreJournalLinks(page, html);
+            }
+          } catch (e) {
+            console.warn('[Archivist Sync] Could not restore journal links', e);
+          }
+        }
+        await this.ensureJournalTextPage(existing, nextHtml);
         const priorFlags = existing.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
         await existing.setFlag(CONFIG.MODULE_ID, 'archivist', {
           ...priorFlags,

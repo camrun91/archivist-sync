@@ -247,10 +247,9 @@ jobs:
         env:
           VERSION: ${{ steps.get_version.outputs.VERSION }}
         run: |
-          git tag -d v14-latest 2>/dev/null || true
-          git push origin :refs/tags/v14-latest 2>/dev/null || true
-          git tag -a v14-latest -m "Latest v14 stable release: $VERSION"
-          git push origin v14-latest
+          # Force-update in place so GitHub does not orphan the existing Release into a Draft.
+          git tag -fa v14-latest -m "Latest v14 stable release: $VERSION"
+          git push --force origin refs/tags/v14-latest
 
       - name: Create/Update v14-latest Release
         if: steps.check_release.outputs.exists == 'false'

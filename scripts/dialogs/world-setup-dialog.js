@@ -1272,7 +1272,6 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
       };
 
       const getMappedFields = (kind, doc) => {
-        // Best-guess description extraction using AdapterRegistry candidates
         const httpsOnly = (s) => {
           const v = String(s || '').trim();
           return v.startsWith('https://') ? v : undefined;
@@ -1293,6 +1292,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
               { path: 'flags.core.summary', weight: 70, html: true },
             ];
             const viable = candidates
+              .filter(
+                (c) =>
+                  !Utils.isRestrictedDescriptionPath(c?.path) &&
+                  !Utils.isPrivateDescriptionPath(c?.path)
+              )
               .map((c) => ({
                 ...c,
                 val: foundry.utils.getProperty(doc, c.path),
@@ -1318,17 +1322,25 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
 
         if (kind === 'PC' || kind === 'NPC' || kind === 'CREATURE') {
           const image = httpsOnly(doc?.img);
-          const description = gatherDescription();
+          const description =
+            Utils.readActorDescription(doc) ||
+            (Utils.isPf2eFamily() ? '' : gatherDescription());
+          const playerName =
+            kind === 'PC' ? Utils.resolveActorPlayerName(doc) : '';
           // Already Markdown: the API layer must not parse it as HTML again.
           return Utils.markMarkdownPayload({
             character_name: String(doc?.name || ''),
             ...(description ? { description } : {}),
             ...(image ? { image } : {}),
+            ...(playerName ? { player_name: playerName } : {}),
           });
         }
         if (kind === 'Item') {
           const image = httpsOnly(doc?.img);
-          const description = gatherDescription();
+          let description = '';
+          if (!Utils.isUnidentifiedItem(doc)) {
+            description = gatherDescription() || Utils.readItemDescription(doc);
+          }
           return Utils.markMarkdownPayload({
             name: String(doc?.name || ''),
             ...(description ? { description } : {}),
@@ -1518,21 +1530,12 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                   job.kind === 'PC'
                     ? this.setupData.destinations.pc
                     : job.kind === 'CREATURE' ? this.setupData.destinations.creature : this.setupData.destinations.npc;
-                const desc =
-                  doc?.system?.details?.biography?.value ||
-                  doc?.system?.description ||
-                  doc?.system?.details?.biography ||
-                  '';
-                html = Utils.toMarkdownIfHtml(String(desc || ''));
+                html = Utils.readActorDescription(doc);
                 imageUrl = doc?.img || undefined;
               } else if (job.kind === 'Item') {
                 sheetType = 'item';
                 targetFolderId = this.setupData.destinations.item;
-                const desc =
-                  doc?.system?.description?.value ||
-                  doc?.system?.description ||
-                  '';
-                html = Utils.toMarkdownIfHtml(String(desc || ''));
+                html = Utils.readItemDescription(doc);
                 imageUrl = doc?.img || undefined;
               } else if (job.kind === 'Location') {
                 sheetType = 'location';
@@ -1658,13 +1661,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 job.kind === 'PC'
                   ? this.setupData.destinations.pc
                   : job.kind === 'CREATURE' ? this.setupData.destinations.creature : this.setupData.destinations.npc;
-              // Extract description from actor
-              const desc =
-                doc?.system?.details?.biography?.value ||
-                doc?.system?.description ||
-                doc?.system?.details?.biography ||
-                '';
-              html = Utils.toMarkdownIfHtml(String(desc || ''));
+              html = Utils.readActorDescription(doc);
               imageUrl = doc?.img || undefined;
 
               console.debug(
@@ -1701,11 +1698,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             } else if (job.kind === 'Item') {
               sheetType = 'item';
               targetFolderId = this.setupData.destinations.item;
-              const desc =
-                doc?.system?.description?.value ||
-                doc?.system?.description ||
-                '';
-              html = Utils.toMarkdownIfHtml(String(desc || ''));
+              html = Utils.readItemDescription(doc);
               imageUrl = doc?.img || undefined;
 
               console.debug(`[World Setup] Creating journal for exported Item:`, {
@@ -1998,7 +1991,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 const html = Utils.markdownToStoredHtml(
                   String(c.description || '')
                 );
-                await SlotResolver.projectDescription(actor, html);
+                await SlotResolver.projectDescription(
+                  actor,
+                  html,
+                  String(c.description)
+                );
               }
               // Do NOT overwrite img for existing actors - users may already have artwork
               // const imageUrl = typeof c.image === 'string' && c.image.trim().length ? c.image.trim() : '';
@@ -2105,7 +2102,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                   const html = Utils.markdownToStoredHtml(
                     String(c.description || '')
                   );
-                  await SlotResolver.projectDescription(actor, html);
+                  await SlotResolver.projectDescription(
+                    actor,
+                    html,
+                    String(c.description)
+                  );
                 }
               } catch (_) {}
               // Do NOT overwrite img for existing actors - users may already have artwork
@@ -2224,7 +2225,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             const html = Utils.markdownToStoredHtml(
               String(c.description || '')
             );
-            await SlotResolver.projectDescription(actor, html);
+            await SlotResolver.projectDescription(
+              actor,
+              html,
+              String(c.description)
+            );
           }
         } catch (_) {}
       };

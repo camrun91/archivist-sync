@@ -5,6 +5,85 @@ const WRAP_END = '</section>';
 const TEXT_WRAP_START = '[Archivist]';
 const TEXT_WRAP_END = '[/Archivist]';
 
+const TEXT_BLOCK_RE = /\[Archivist\]\r?\n?([\s\S]*?)\r?\n?\[\/Archivist\]/;
+
+function findHtmlArchivistBlock(html) {
+  const opening = /<section\b[^>]*\bdata-archivist=["']true["'][^>]*>/i.exec(
+    html
+  );
+  if (!opening) return null;
+
+  const start = opening.index;
+  const innerStart = start + opening[0].length;
+  const sectionTags = /<section\b[^>]*>|<\/section>/gi;
+  sectionTags.lastIndex = innerStart;
+  let depth = 1;
+  for (let tag = sectionTags.exec(html); tag; tag = sectionTags.exec(html)) {
+    depth += tag[0][1] === '/' ? -1 : 1;
+    if (depth === 0) {
+      return {
+        start,
+        innerStart,
+        innerEnd: tag.index,
+        end: sectionTags.lastIndex,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * True when a projected field holds an Archivist block.
+ * @param {unknown} value - the field's current value
+ * @param {boolean} [html=true] - whether the field holds HTML or plain text
+ * @returns {boolean}
+ */
+export function hasArchivistSection(value, html = true) {
+  const current = String(value ?? '');
+  return html ? !!findHtmlArchivistBlock(current) : TEXT_BLOCK_RE.test(current);
+}
+
+/**
+ * Return the inner content of the Archivist block in a projected field, or the
+ * whole value when the field has no block. Pushing only the block keeps the
+ * wrapper markers and any local notes around it from round-tripping back into
+ * Archivist (and from nesting on the next projection).
+ * @param {unknown} value - the field's current value
+ * @param {boolean} [html=true] - whether the field holds HTML or plain text
+ * @returns {string}
+ */
+export function extractArchivistSection(value, html = true) {
+  const current = String(value ?? '');
+  if (!html) return TEXT_BLOCK_RE.exec(current)?.[1] ?? current;
+  const bounds = findHtmlArchivistBlock(current);
+  return bounds ? current.slice(bounds.innerStart, bounds.innerEnd) : current;
+}
+
+/**
+ * Remove the Archivist block from a field, along with the separator the merge
+ * helpers put before it. Text around the block is kept as written.
+ * @param {unknown} value - the field's current value
+ * @param {boolean} [html=true] - whether the field holds HTML or plain text
+ * @returns {string}
+ */
+export function removeArchivistSection(value, html = true) {
+  const current = String(value ?? '');
+  if (!html) {
+    const block = TEXT_BLOCK_RE.exec(current);
+    if (!block) return current;
+    return (
+      current.slice(0, block.index).replace(/\r?\n\r?\n$/, '') +
+      current.slice(block.index + block[0].length)
+    );
+  }
+  const bounds = findHtmlArchivistBlock(current);
+  if (!bounds) return current;
+  return (
+    current.slice(0, bounds.start).replace(/\r?\n?<hr\s*\/?>\s*$/i, '') +
+    current.slice(bounds.end)
+  );
+}
+
 /**
  * Create a wrapped block containing Archivist HTML content.
  * @param {string} html
@@ -22,10 +101,10 @@ export function toArchivistBlock(html) {
 export function mergeArchivistSection(existingHtml, archivistHtml) {
   const current = String(existingHtml ?? '');
   const block = toArchivistBlock(archivistHtml);
-  const re =
-    /<section[^>]*data-archivist=["']true["'][^>]*>[\s\S]*?<\/section>/i;
   if (!current) return block;
-  if (re.test(current)) return current.replace(re, block);
+  const bounds = findHtmlArchivistBlock(current);
+  if (bounds)
+    return current.slice(0, bounds.start) + block + current.slice(bounds.end);
   return `${current}\n<hr/>\n${block}`;
 }
 
@@ -67,8 +146,8 @@ export function toArchivistPlainBlock(text) {
 export function mergeArchivistPlainSection(existingText, archivistHtml) {
   const current = String(existingText ?? '');
   const block = toArchivistPlainBlock(stripHtml(archivistHtml));
-  const re = /\[Archivist\][\s\S]*?\[\/Archivist\]/;
   if (!current) return block;
-  if (re.test(current)) return current.replace(re, block);
+  if (TEXT_BLOCK_RE.test(current))
+    return current.replace(TEXT_BLOCK_RE, () => block);
   return `${current}\n\n${block}`;
 }
