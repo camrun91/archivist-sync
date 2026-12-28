@@ -173,20 +173,15 @@ export class Utils {
   }
 
   /**
-   * The field where an earlier version left the Archivist description: public
-   * notes on an NPC (up to 2.2.1), the backstory on a PC (up to 2.3.0-beta.36).
-   * @param {Actor} actor
-   * @returns {string|null} null when that field holds no such block
+   * Compare two texts, HTML or Markdown, by what they say.
+   * @param {string} a
+   * @param {string} b
+   * @returns {boolean}
    */
-  static getLegacyDescriptionPath(actor) {
-    if (!this.isPf2eFamily()) return null;
-    const isNPC = String(actor?.type || '').toLowerCase() === 'npc';
-    const path = isNPC
-      ? 'system.details.publicNotes'
-      : this.getActorBackstoryPath(actor);
-    if (!path) return null;
-    const value = this.pickFirstProperty(actor, [path]);
-    return archivistSectionField(value) === 'description' ? path : null;
+  static isSameText(a, b) {
+    const normalize = (text) =>
+      this.toMarkdownIfHtml(text).replace(/\s+/g, ' ').trim();
+    return normalize(a) === normalize(b);
   }
 
   /**
@@ -201,10 +196,10 @@ export class Utils {
     if (actor?.system?.details?.biography?.visibility?.backstory === false)
       return null;
     const value = this.pickFirstProperty(actor, [path]);
+    // Up to 2.3.0-beta.36, the Archivist description was put in this field.
+    const isDescription = archivistSectionField(value) === 'description';
     return this.toMarkdownIfHtml(
-      this.getLegacyDescriptionPath(actor)
-        ? removeArchivistSection(value)
-        : value
+      isDescription ? removeArchivistSection(value) : value
     );
   }
 
@@ -299,8 +294,8 @@ export class Utils {
     if (sysId === 'dnd5e') return 'system.details.biography.value';
 
     if (this.isPf2eFamily()) {
-      if (actorType === 'character')
-        return 'system.details.biography.appearance';
+      // A PC's own text is never mixed with the Archivist description.
+      if (actorType === 'character') return null;
       if (PF2E_DESCRIPTION_TYPES.has(actorType))
         return 'system.details.description';
       return 'system.details.privateNotes';

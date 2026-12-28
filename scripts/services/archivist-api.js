@@ -743,6 +743,29 @@ export class ArchivistApiService {
   }
 
   /**
+   * Fetch one character
+   * @param {string} apiKey
+   * @param {string} characterId
+   * @returns {Promise<{ success: boolean, data?: object, message?: string }>}
+   */
+  async getCharacter(apiKey, characterId) {
+    try {
+      const data = await this._request(
+        apiKey,
+        `/characters/${encodeURIComponent(characterId)}`,
+        { method: 'GET' }
+      );
+      return { success: true, data };
+    } catch (error) {
+      console.error(`${CONFIG.MODULE_TITLE} | Failed to get character:`, error);
+      return {
+        success: false,
+        message: error.message || 'Failed to get character',
+      };
+    }
+  }
+
+  /**
    * Update a character
    * @param {string} apiKey
    * @param {string} characterId

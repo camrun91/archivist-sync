@@ -8,7 +8,7 @@ import {
   removeArchivistSection,
 } from '../scripts/modules/projection/merge.js';
 import {
-  createActorDescriptionPusher,
+  createActorBackstoryPusher,
   DEFAULT_ACTOR_PUSH_DEBOUNCE_MS,
   hasChangedPath,
   hasProjectionOpMarker,
@@ -17,27 +17,27 @@ import { Utils } from '../scripts/modules/utils.js';
 import { ArchivistApiService } from '../scripts/services/archivist-api.js';
 
 globalThis.Hooks = { on() {} };
-const { migrateLegacyDescriptions, projectCharacter, projectDescription } =
-  await import('../scripts/modules/projection/slot-resolver.js');
+const { projectCharacter } = await import(
+  '../scripts/modules/projection/slot-resolver.js'
+);
 
 const moduleId = 'archivist-sync';
-const path = 'system.details.description';
-const field = { kind: 'field', path, html: true };
+const path = 'system.details.backstory';
+const mergeBackstory = (current, html) =>
+  mergeArchivistSection(current, html, 'backstory');
 
 const sharedUtils = {
   markMarkdownPayload: Utils.markMarkdownPayload.bind(Utils),
-  getComposedDescriptionPaths: () => null,
-  getActorBackstoryPath: () => null,
-  getLegacyDescriptionPath: () => null,
-  isRestrictedDescriptionPath: Utils.isRestrictedDescriptionPath,
+  getActorBackstoryPath: () => path,
+  pickFirstProperty: (doc) => doc.system.details.backstory,
   stripUnrevealedSecrets: Utils.stripUnrevealedSecrets.bind(Utils),
 };
 
-function actor(archivistId = 'character-1', description = '') {
+function actor(archivistId = 'character-1', backstory = '') {
   return {
     archivistId,
     name: 'Elowen',
-    system: { details: { description } },
+    system: { details: { backstory } },
     getFlag(scope, key) {
       assert.equal(scope, moduleId);
       assert.equal(key, 'archivistId');
@@ -65,17 +65,21 @@ function setup(t, overrides = {}) {
   const updateCharacter = t.mock.fn(async () => ({ success: true }));
   const toMarkdownIfHtml = t.mock.fn((html) => html.replace(/<[^>]+>/g, ''));
   const notify = t.mock.fn();
-  const pusher = createActorDescriptionPusher({
+  const pusher = createActorBackstoryPusher({
     settingsManager: {
       isRealtimeSyncEnabled: () => state.enabled,
       isRealtimeSyncSuppressed: () => state.suppressed,
       getApiKey: () => state.apiKey,
     },
     archivistApi: { updateCharacter },
-    Utils: { ...sharedUtils, toMarkdownIfHtml },
+    Utils: {
+      ...sharedUtils,
+      toMarkdownIfHtml,
+      readActorBackstory: (doc) =>
+        toMarkdownIfHtml(doc.system.details.backstory),
+    },
     isActiveWriter: () => state.activeWriter,
     ui: { notifications: { error: notify } },
-    pickDescriptionSlot: async () => field,
     setTimeout: (callback, delay) => {
       const timer = Symbol();
       timers.set(timer, { callback, delay });
@@ -105,12 +109,12 @@ function setup(t, overrides = {}) {
 
 test('detects nested and flat field writes, including a cleared value', () => {
   assert.equal(
-    hasChangedPath({ system: { details: { description: '' } } }, path),
+    hasChangedPath({ system: { details: { backstory: '' } } }, path),
     true
   );
   assert.equal(hasChangedPath({ [path]: '' }, path), true);
   assert.equal(
-    hasChangedPath({ system: { 'details.description': '' } }, path),
+    hasChangedPath({ system: { 'details.backstory': '' } }, path),
     true
   );
   assert.equal(hasChangedPath({ system: { details: { hp: 0 } } }, path), false);
@@ -141,20 +145,20 @@ test('detects an own op marker in either shape, independently of its value', () 
 for (const { name, input, html, expected } of [
   {
     name: 'unwrapped HTML',
-    input: '<p>New description</p>',
-    html: '<p>New description</p>',
-    expected: 'New description',
+    input: '<p>New backstory</p>',
+    html: '<p>New backstory</p>',
+    expected: 'New backstory',
   },
   {
     name: 'wrapped HTML',
     input:
-      '<p>Local notes</p><section class="projected" data-archivist="true"><p>Edited</p></section><p>More local notes</p>',
+      '<p>Local notes</p><section class="projected" data-archivist="backstory"><p>Edited</p></section><p>More local notes</p>',
     html: '<p>Edited</p>',
     expected: 'Edited',
   },
-  { name: 'a cleared HTML description', input: '', html: '', expected: '' },
+  { name: 'a cleared backstory', input: '', html: '', expected: '' },
 ]) {
-  test(`pushes ${name} in a description-only Markdown payload`, async (t) => {
+  test(`pushes ${name} in a backstory-only Markdown payload`, async (t) => {
     const sync = setup(t);
     const doc = actor('char/1', input);
     await sync.handleUpdate(doc, { [path]: input });
@@ -166,7 +170,7 @@ for (const { name, input, html, expected } of [
 
     await sync.flush();
 
-    assert.deepEqual(sync.toMarkdownIfHtml.mock.calls[0].arguments, [html]);
+    assert.deepEqual(sync.toMarkdownIfHtml.mock.calls.at(-1).arguments, [html]);
     assert.deepEqual(
       sync.updateCharacter.mock.calls.map(({ arguments: args }) =>
         args.slice(0, 3)
@@ -175,45 +179,9 @@ for (const { name, input, html, expected } of [
         [
           'key',
           'char/1',
-          { description: expected, [Utils.MARKDOWN_PAYLOAD]: true },
+          { backstory: expected, [Utils.MARKDOWN_PAYLOAD]: true },
         ],
       ]
-    );
-  });
-}
-
-for (const { name, input, expected } of [
-  {
-    name: 'unwrapped plain text',
-    input: '  New notes  ',
-    expected: 'New notes',
-  },
-  {
-    name: 'wrapped plain text',
-    input:
-      'Local notes\n[Archivist]\r\nEdited\r\n[/Archivist]\nMore local notes',
-    expected: 'Edited',
-  },
-]) {
-  test(`pushes ${name} as a character PATCH`, async (t) => {
-    const api = new ArchivistApiService();
-    const request = t.mock.method(api, '_request', async () => ({}));
-    const sync = setup(t, {
-      archivistApi: api,
-      pickDescriptionSlot: async () => ({ ...field, html: false }),
-    });
-    const doc = actor('char/1', input);
-    await sync.handleUpdate(doc, {
-      system: { details: { description: input } },
-    });
-    await sync.flush();
-
-    assert.equal(sync.toMarkdownIfHtml.mock.callCount(), 0);
-    const [key, requestPath, { method, body }] =
-      request.mock.calls[0].arguments;
-    assert.deepEqual(
-      [key, requestPath, method, JSON.parse(body)],
-      ['key', '/characters/char%2F1', 'PATCH', { description: expected }]
     );
   });
 }
@@ -225,9 +193,9 @@ test('replaces the timer for the same character and keeps other characters pendi
   await sync.handleUpdate(first, { [path]: 'original' });
   const firstTimer = sync.timers.keys().next().value;
   await sync.handleUpdate(second, { [path]: 'other' });
-  first.system.details.description = 'second edit';
+  first.system.details.backstory = 'second edit';
   await sync.handleUpdate(first, { [path]: 'second edit' });
-  first.system.details.description = 'latest at send time';
+  first.system.details.backstory = 'latest at send time';
   sync.state.apiKey = 'new key';
 
   assert.equal(sync.timers.size, 2);
@@ -238,7 +206,7 @@ test('replaces the timer for the same character and keeps other characters pendi
     sync.updateCharacter.mock.calls.map(({ arguments: [key, id, payload] }) => [
       key,
       id,
-      payload.description,
+      payload.backstory,
     ]),
     [
       ['new key', 'second', 'other'],
@@ -252,39 +220,39 @@ test('waits for an in-flight PATCH before sending the latest edit', async (t) =>
   const updateCharacter = t.mock.fn(() => firstPatch.promise);
   const sync = setup(t, { archivistApi: { updateCharacter } });
   const doc = actor('character-1', '<p>First edit</p>');
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   const firstRun = sync.fireNext();
   await setImmediate();
   assert.equal(updateCharacter.mock.callCount(), 1);
 
-  doc.system.details.description = '<p>Second edit</p>';
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  doc.system.details.backstory = '<p>Second edit</p>';
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   const secondRun = sync.fireNext();
   await setImmediate();
   assert.equal(updateCharacter.mock.callCount(), 1);
 
-  doc.system.details.description = '<p>Latest description</p>';
+  doc.system.details.backstory = '<p>Latest backstory</p>';
   sync.state.apiKey = 'new key';
   firstPatch.resolve({ success: true });
   await Promise.all([firstRun, secondRun]);
   assert.deepEqual(
     updateCharacter.mock.calls.map(({ arguments: [key, , payload] }) => [
       key,
-      payload.description,
+      payload.backstory,
     ]),
     [
       ['key', 'First edit'],
-      ['new key', 'Latest description'],
+      ['new key', 'Latest backstory'],
     ]
   );
 });
 
 test('a projection during an in-flight PATCH converges to the live projected text', async (t) => {
   const firstPatch = deferred();
-  let remoteDescription;
-  const updateCharacter = t.mock.fn(async (_key, _id, { description }) => {
+  let remoteBackstory;
+  const updateCharacter = t.mock.fn(async (_key, _id, { backstory }) => {
     await firstPatch.promise;
-    remoteDescription = description;
+    remoteBackstory = backstory;
     return { success: true };
   });
   const doc = actor('character-1', '<p>Local edit</p>');
@@ -293,33 +261,31 @@ test('a projection during an in-flight PATCH converges to the live projected tex
     archivistApi: { updateCharacter },
     resolveDoc: () => liveDoc,
   });
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   const firstRun = sync.fireNext();
   await setImmediate();
   assert.equal(updateCharacter.mock.callCount(), 1);
 
-  doc.system.details.description = '<p>Pending edit</p>';
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  doc.system.details.backstory = '<p>Pending edit</p>';
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   const queuedRun = sync.fireNext();
   liveDoc = actor(
     'character-1',
-    mergeArchivistSection('<p>Local edit</p>', '<p>Projected description</p>')
+    mergeBackstory('<p>Local edit</p>', '<p>Projected backstory</p>')
   );
   await sync.handleUpdate(liveDoc, {
-    [path]: liveDoc.system.details.description,
+    [path]: liveDoc.system.details.backstory,
     [`flags.${moduleId}.op`]: 'projection',
   });
-  remoteDescription = 'Projected description';
+  remoteBackstory = 'Projected backstory';
   firstPatch.resolve();
   await Promise.all([firstRun, queuedRun]);
 
   assert.deepEqual(
-    updateCharacter.mock.calls.map(
-      ({ arguments: args }) => args[2].description
-    ),
-    ['Local edit', 'Projected description']
+    updateCharacter.mock.calls.map(({ arguments: args }) => args[2].backstory),
+    ['Local edit', 'Projected backstory']
   );
-  assert.equal(remoteDescription, 'Projected description');
+  assert.equal(remoteBackstory, 'Projected backstory');
   assert.equal(sync.timers.size, 0);
 });
 
@@ -336,16 +302,14 @@ test('a rejected PATCH does not send an older projection over newer Archivist te
   await sync.handleUpdate(
     doc,
     { [`flags.${moduleId}.op`]: 'projection' },
-    { [moduleId]: { projectedDescription: 'Revision B' } }
+    { [moduleId]: { projectedBackstory: 'Revision B' } }
   );
   // Revision C is saved in Archivist before the old PATCH is rejected.
   patch.resolve({ success: false, message: 'rejected' });
   await run;
 
   assert.deepEqual(
-    updateCharacter.mock.calls.map(
-      ({ arguments: args }) => args[2].description
-    ),
+    updateCharacter.mock.calls.map(({ arguments: args }) => args[2].backstory),
     ['Local edit']
   );
   assert.equal(warn.mock.callCount(), 1);
@@ -353,16 +317,16 @@ test('a rejected PATCH does not send an older projection over newer Archivist te
 
 /**
  * Connect the real API client to a fake Archivist that answers each PATCH with
- * the next status, or a promise of one, and stores the description only when
+ * the next status, or a promise of one, and stores the backstory only when
  * that status is 200.
  */
 function fakeArchivist(t, statuses) {
-  const remote = { description: 'Original', received: [] };
+  const remote = { backstory: 'Original', received: [] };
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
-    const { description } = JSON.parse(body);
-    remote.received.push(description);
+    const { backstory } = JSON.parse(body);
+    remote.received.push(backstory);
     const status = await statuses.shift();
-    if (status === 200) remote.description = description;
+    if (status === 200) remote.backstory = backstory;
     return Response.json({}, { status });
   });
   t.mock.method(console, 'warn', () => {});
@@ -371,11 +335,11 @@ function fakeArchivist(t, statuses) {
   return remote;
 }
 
-const project = (sync, doc, projectedDescription) =>
+const project = (sync, doc, projectedBackstory) =>
   sync.handleUpdate(
     doc,
     { [`flags.${moduleId}.op`]: 'projection' },
-    { [moduleId]: { projectedDescription } }
+    { [moduleId]: { projectedBackstory } }
   );
 
 test('a rate-limited PATCH is retried while nothing supersedes it', async (t) => {
@@ -389,7 +353,7 @@ test('a rate-limited PATCH is retried while nothing supersedes it', async (t) =>
   t.mock.timers.tick(60_000);
   await run;
   assert.deepEqual(remote.received, ['Local edit', 'Local edit']);
-  assert.equal(remote.description, 'Local edit');
+  assert.equal(remote.backstory, 'Local edit');
 });
 
 test('a rate-limited PATCH is not retried after another GM takes over', async (t) => {
@@ -401,11 +365,11 @@ test('a rate-limited PATCH is not retried after another GM takes over', async (t
   await setImmediate();
 
   sync.state.activeWriter = false;
-  remote.description = 'Newer lore';
+  remote.backstory = 'Newer lore';
   t.mock.timers.tick(60_000);
   await run;
   assert.deepEqual(remote.received, ['Stale edit']);
-  assert.equal(remote.description, 'Newer lore');
+  assert.equal(remote.backstory, 'Newer lore');
 });
 
 for (const [name, supersede] of [
@@ -424,7 +388,7 @@ for (const [name, supersede] of [
     'another GM takes over and edits, even if this GM then becomes active again',
     async (sync, doc) => {
       sync.state.activeWriter = false;
-      doc.system.details.description = 'Newer lore';
+      doc.system.details.backstory = 'Newer lore';
       await sync.handleUpdate(doc, { [path]: 'Newer lore' });
       sync.state.activeWriter = true;
     },
@@ -442,7 +406,7 @@ for (const [name, supersede] of [
     await setImmediate();
     assert.equal(finished, false);
 
-    remote.description = 'Newer lore';
+    remote.backstory = 'Newer lore';
     await supersede(sync, doc);
     await setImmediate();
     // The mocked clock has not moved, so the backoff itself was cut short.
@@ -450,7 +414,7 @@ for (const [name, supersede] of [
     t.mock.timers.tick(60_000);
     await setImmediate();
     assert.deepEqual(remote.received, ['Stale edit']);
-    assert.equal(remote.description, 'Newer lore');
+    assert.equal(remote.backstory, 'Newer lore');
   });
 }
 
@@ -473,7 +437,7 @@ test('a projection that interrupts a rate-limited repair is restored instead', a
   await setImmediate();
   t.mock.timers.tick(1_000);
   await setImmediate();
-  assert.equal(remote.description, 'Revision C');
+  assert.equal(remote.backstory, 'Revision C');
 });
 
 for (const [name, invalidate] of [
@@ -543,23 +507,6 @@ for (const [name, marker] of [
   });
 }
 
-test('discards an edit still resolving its slot when a projection arrives', async (t) => {
-  const slot = deferred();
-  const sync = setup(t, { pickDescriptionSlot: () => slot.promise });
-  const doc = actor();
-
-  const edit = sync.handleUpdate(doc, { [path]: 'local edit' });
-  const projection = sync.handleUpdate(doc, {
-    [`flags.${moduleId}.op`]: 'projection',
-  });
-  slot.resolve(field);
-  await Promise.all([edit, projection]);
-
-  assert.equal(sync.timers.size, 0);
-  await sync.flush();
-  assert.equal(sync.updateCharacter.mock.callCount(), 0);
-});
-
 test('ignores unrelated updates, unlinked and token-local Actors, and inactive realtime sync', async (t) => {
   const sync = setup(t);
   const doc = actor();
@@ -578,16 +525,6 @@ test('ignores unrelated updates, unlinked and token-local Actors, and inactive r
   assert.equal(sync.updateCharacter.mock.callCount(), 0);
 });
 
-test('an Actor without a projected field schedules no push', async (t) => {
-  const sync = setup(t, {
-    pickDescriptionSlot: async () => ({ kind: 'none' }),
-  });
-  await sync.handleUpdate(actor(), { [path]: '' });
-  assert.equal(sync.timers.size, 0);
-  await sync.flush();
-  assert.equal(sync.updateCharacter.mock.callCount(), 0);
-});
-
 test('ignores compendium edits and projection markers for a pending world Actor', async (t) => {
   const sync = setup(t);
   const doc = actor('character-1', '<p>World edit</p>');
@@ -596,21 +533,21 @@ test('ignores compendium edits and projection markers for a pending world Actor'
     pack: 'world.npcs',
   };
   await sync.handleUpdate(compendium, {
-    [path]: compendium.system.details.description,
+    [path]: compendium.system.details.backstory,
   });
   assert.equal(sync.timers.size, 0);
 
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   const worldTimer = sync.timers.keys().next().value;
   await sync.handleUpdate(compendium, {
-    [path]: compendium.system.details.description,
+    [path]: compendium.system.details.backstory,
     [`flags.${moduleId}.op`]: 'projection',
   });
   assert.equal(sync.timers.has(worldTimer), true);
   await sync.flush();
   assert.deepEqual(
     sync.updateCharacter.mock.calls.map(
-      ({ arguments: args }) => args[2].description
+      ({ arguments: args }) => args[2].backstory
     ),
     ['World edit']
   );
@@ -624,7 +561,7 @@ test('schedules nothing without an API key but still cancels projections', async
   sync.state.apiKey = '';
 
   const timer = sync.timers.keys().next().value;
-  doc.system.details.description = 'another edit';
+  doc.system.details.backstory = 'another edit';
   await sync.handleUpdate(doc, { [path]: 'another edit' });
   assert.deepEqual([...sync.timers.keys()], [timer]);
   await sync.handleUpdate(doc, { [`flags.${moduleId}.op`]: 'projection' });
@@ -636,8 +573,8 @@ test('the default resolver reads the current world Actor and drops deleted Actor
     ...actor(),
     id: 'actor-1',
     documentName: 'Actor',
-    type: 'npc',
-    system: { details: { publicNotes: 'Road guide', privateNotes: '' } },
+    type: 'character',
+    system: { details: { biography: { backstory: 'Road guide' } } },
   };
   const actors = new Map([[doc.id, doc]]);
   const getProperty = (object, path) =>
@@ -658,14 +595,14 @@ test('the default resolver reads the current world Actor and drops deleted Actor
   const log = t.mock.method(console, 'log', () => {});
   const warn = t.mock.method(console, 'warn', () => {});
 
-  const sync = setup(t, { pickDescriptionSlot: undefined, Utils });
+  const sync = setup(t, { Utils });
   const changes = {
-    system: { details: { publicNotes: 'Road guide' } },
+    system: { details: { biography: { backstory: 'Road guide' } } },
   };
   await sync.handleUpdate(doc, changes);
   await sync.flush();
   assert.equal(
-    sync.updateCharacter.mock.calls[0].arguments[2].description,
+    sync.updateCharacter.mock.calls[0].arguments[2].backstory,
     'Road guide'
   );
   await sync.handleUpdate({ ...doc, system: {} }, { 'system.hp': 5 });
@@ -673,7 +610,7 @@ test('the default resolver reads the current world Actor and drops deleted Actor
   assert.equal(log.mock.callCount(), 0);
   assert.equal(warn.mock.callCount(), 0);
 
-  doc.system.details.publicNotes = 'Retired guide';
+  doc.system.details.biography.backstory = 'Retired guide';
   await sync.handleUpdate(doc, changes);
   assert.equal(sync.timers.size, 1);
   actors.delete(doc.id);
@@ -725,11 +662,7 @@ function setupPf2e(t, systemId, type, details, overrides = {}) {
   });
   stubDocument(t);
   t.mock.method(console, 'log', () => {});
-  const sync = setup(t, {
-    pickDescriptionSlot: undefined,
-    Utils,
-    ...overrides,
-  });
+  const sync = setup(t, { Utils, ...overrides });
   doc.update = async (update, options) => {
     for (const [path, value] of Object.entries(update))
       setValue(doc, path, value);
@@ -743,7 +676,7 @@ function setupPf2e(t, systemId, type, details, overrides = {}) {
       sync.updateCharacter.mock.calls.map(({ arguments: args }) => ({
         ...Object.fromEntries(Object.entries(args[2])),
       })),
-    /** Write fields under `system.details`, then return every sent description. */
+    /** Write fields under `system.details`, then send what is pending. */
     async edit(changes) {
       await doc.update(
         Object.fromEntries(
@@ -754,64 +687,47 @@ function setupPf2e(t, systemId, type, details, overrides = {}) {
         )
       );
       await sync.flush();
-      return sync.updateCharacter.mock.calls.map(
-        ({ arguments: args }) => args[2].description
-      );
     },
   };
 }
 
 for (const systemId of ['pf2e', 'sf2e']) {
-  test(`${systemId}: NPC private notes never sync, with or without an Archivist block`, async (t) => {
-    const { details, edit } = setupPf2e(t, systemId, 'npc', {
-      blurb: 'Ferry captain',
-      publicNotes: 'Runs the ferry.',
-      privateNotes: 'Secretly a smuggler.',
-    });
-    assert.deepEqual(await edit({ privateNotes: 'Secretly a spy.' }), []);
-    assert.deepEqual(await edit({ blurb: 'Retired captain' }), [
-      'Retired captain\n\nRuns the ferry.',
-    ]);
-
-    // Archivist text lives in private notes: public edits must not replace it.
-    const privateNotes = mergeArchivistSection('Secret', '<p>Lore</p>');
-    assert.equal((await edit({ privateNotes })).length, 1);
-    assert.equal((await edit({ publicNotes: 'Sold the ferry.' })).length, 1);
-    assert.equal(details.publicNotes, 'Sold the ferry.');
+  test(`${systemId}: no Actor edit ever sends a description`, async (t) => {
+    const block = mergeArchivistSection('Notes', '<p>AI lore</p>');
+    for (const [type, details, edits] of [
+      [
+        'character',
+        { biography: { appearance: 'Tall.', backstory: 'Old.' } },
+        [
+          { 'biography.appearance': 'Short.' },
+          { 'biography.appearance': '' },
+          { 'biography.beliefs': 'Be kind.' },
+          { 'biography.backstory': 'New.' },
+        ],
+      ],
+      [
+        'npc',
+        { blurb: 'Captain', publicNotes: 'Ferry.', privateNotes: block },
+        [
+          { blurb: 'Retired captain' },
+          { publicNotes: '' },
+          { privateNotes: block.replace('AI lore', 'My lore') },
+        ],
+      ],
+      ['party', { description: block }, [{ description: '' }]],
+    ]) {
+      const { edit, sent, sync } = setupPf2e(t, systemId, type, details);
+      sync.track(sync.doc);
+      for (const changes of edits) await edit(changes);
+      assert.deepEqual(
+        sent(),
+        type === 'character' ? [{ backstory: 'New.' }] : [],
+        type
+      );
+    }
   });
 
-  test(`${systemId}: PC edits sync every visible biography field and no hidden one`, async (t) => {
-    const biography = {
-      appearance: 'Green cloak.',
-      backstory: 'Raised in Otari.',
-      beliefs: 'Be kind.',
-      allies: 'A secret patron.',
-      visibility: { campaign: false },
-    };
-    const { edit } = setupPf2e(t, systemId, 'character', { biography });
-    const visible = '## Appearance\n\nRed cloak.\n\n## Beliefs\n\nBe kind.';
-    assert.deepEqual(await edit({ 'biography.allies': 'A new patron.' }), []);
-    assert.deepEqual(await edit({ 'biography.appearance': 'Red cloak.' }), [
-      visible,
-    ]);
-
-    // Once projected, the block is the whole Archivist description.
-    const appearance = mergeArchivistSection('Local', 'Archivist text');
-    assert.deepEqual(await edit({ 'biography.appearance': appearance }), [
-      visible,
-      'Archivist text',
-    ]);
-
-    // Resending the block after an unrelated edit could replace newer text.
-    assert.equal((await edit({ 'biography.beliefs': 'Be bold.' })).length, 2);
-
-    biography.visibility.appearance = false;
-    assert.equal((await edit({ 'biography.appearance': 'x' })).length, 2);
-    biography.appearance = appearance;
-    assert.equal((await edit({ 'biography.beliefs': 'Be wary.' })).length, 2);
-  });
-
-  test(`${systemId}: a visible PC backstory syncs to the Archivist backstory alone`, async (t) => {
+  test(`${systemId}: a visible PC backstory syncs to the Archivist backstory`, async (t) => {
     const biography = {
       appearance: 'Green cloak.',
       backstory: 'Raised in Otari.',
@@ -827,7 +743,7 @@ for (const systemId of ['pf2e', 'sf2e']) {
     assert.deepEqual(sent(), [{ backstory: 'Raised by bears.' }]);
 
     // Once projected, only the block is the Archivist backstory.
-    const block = mergeArchivistSection('Mine.', 'Lore', 'backstory');
+    const block = mergeBackstory('Mine.', 'Lore');
     await edit({ 'biography.backstory': block });
     await edit({ 'biography.backstory': block.replace('Mine', 'Ours') });
     assert.deepEqual(sent().slice(1), [{ backstory: 'Lore' }]);
@@ -836,26 +752,27 @@ for (const systemId of ['pf2e', 'sf2e']) {
     assert.deepEqual(sent().slice(2), [{ backstory: '' }]);
   });
 
-  test(`${systemId}: one update to both fields sends each to its own Archivist field`, async (t) => {
-    const { edit, sent } = setupPf2e(t, systemId, 'character', {
-      biography: { appearance: '', backstory: '' },
+  test(`${systemId}: a description that a beta put in the backstory is not sent as one`, async (t) => {
+    const old = mergeArchivistSection('Mine.', 'AI lore');
+    const { edit, sent, sync } = setupPf2e(t, systemId, 'character', {
+      biography: { appearance: 'Tall.', backstory: old },
     });
-    await edit({
-      'biography.appearance': 'Tall.',
-      'biography.backstory': 'Old.',
-    });
-    assert.deepEqual(sent(), [
-      { description: '## Appearance\n\nTall.' },
-      { backstory: 'Old.' },
-    ]);
+    sync.track(sync.doc);
+    await edit({ 'biography.backstory': old.replace('AI', 'My') });
+    assert.deepEqual(sent(), []);
+    await edit({ 'biography.backstory': old.replace('Mine', 'Ours') });
+    assert.deepEqual(sent(), [{ backstory: 'Ours.' }]);
+    // Deleting the old description leaves the same backstory.
+    await edit({ 'biography.backstory': 'Ours.' });
+    assert.equal(sent().length, 1);
   });
 
-  test(`${systemId}: projecting one field keeps a pending edit to the other`, async (t) => {
+  test(`${systemId}: projecting a description keeps a pending backstory edit`, async (t) => {
     const { sent, sync } = setupPf2e(t, systemId, 'character', {
       biography: { appearance: 'Tall.', backstory: 'Old.' },
     });
     await sync.doc.update({ 'system.details.biography.backstory': 'New.' });
-    await projectCharacter(sync.doc, { description: 'Archivist looks' });
+    await projectCharacter(sync.doc, { description: 'AI lore' });
     await sync.flush();
     assert.deepEqual(sent(), [{ backstory: 'New.' }]);
 
@@ -865,195 +782,56 @@ for (const systemId of ['pf2e', 'sf2e']) {
     assert.equal(sent().length, 1);
   });
 
-  test(`${systemId}: moving an old description out of the backstory sends nothing and unblocks both fields`, async (t) => {
-    const biography = {
-      appearance: 'Tall.',
-      backstory: mergeArchivistSection('Raised in Otari.', 'Archivist looks'),
-      beliefs: 'Be kind.',
-    };
-    const { edit, sent, sync } = setupPf2e(t, systemId, 'character', {
-      biography,
-    });
-    await sync.track(sync.doc);
-    // Until the move, neither field can say what belongs in Archivist.
-    await edit({ 'biography.appearance': 'Short.' });
-    await edit({ 'biography.backstory': `${biography.backstory}<p>More</p>` });
-    assert.deepEqual(sent(), []);
-
-    assert.deepEqual(await migrateLegacyDescriptions([sync.doc]), ['Elowen']);
-    await sync.flush();
-    assert.deepEqual(sent(), []);
-    assert.equal(biography.backstory, 'Raised in Otari.<p>More</p>');
-    assert.equal(
-      biography.appearance,
-      mergeArchivistSection('Short.', 'Archivist looks')
-    );
-
-    await edit({ 'biography.beliefs': 'Be bold.' });
-    assert.deepEqual(sent(), []);
-    await edit({ 'biography.backstory': 'Raised at sea.' });
-    await edit({
-      'biography.appearance': biography.appearance.replace('looks', 'sees'),
-    });
-    assert.deepEqual(sent(), [
-      { backstory: 'Raised at sea.' },
-      { description: 'Archivist sees' },
-    ]);
-  });
-
-  test(`${systemId}: deleting an old description from the backstory cannot replace or clear Archivist text`, async (t) => {
-    const { edit, sent, sync } = setupPf2e(t, systemId, 'character', {
-      biography: {
-        appearance: 'Tall.',
-        backstory: mergeArchivistSection('', 'Archivist looks'),
-      },
-    });
-    await sync.track(sync.doc);
-    await edit({
-      'biography.backstory': mergeArchivistSection('', 'Edited looks'),
-    });
-    await edit({ 'biography.backstory': '' });
-    await edit({ 'biography.appearance': 'Short.' });
-    assert.deepEqual(sent(), []);
-
-    await edit({ 'biography.backstory': 'Raised in Otari.' });
-    assert.deepEqual(sent(), [{ backstory: 'Raised in Otari.' }]);
-  });
-
-  test(`${systemId}: a projection during an in-flight NPC PATCH restores the newer Archivist text`, async (t) => {
+  test(`${systemId}: a projection during an in-flight PATCH restores the newer backstory`, async (t) => {
     const patch = deferred();
     let remote;
-    const updateCharacter = t.mock.fn(async (_key, _id, { description }) => {
+    const updateCharacter = t.mock.fn(async (_key, _id, { backstory }) => {
       if (updateCharacter.mock.callCount() === 0) await patch.promise;
-      remote = description;
+      remote = backstory;
       return { success: true };
     });
     const { sync } = setupPf2e(
       t,
       systemId,
-      'npc',
-      { publicNotes: '', privateNotes: 'Secretly a smuggler.' },
+      'character',
+      { biography: { appearance: '', backstory: '' } },
       { archivistApi: { updateCharacter } }
     );
-    await sync.doc.update({ 'system.details.publicNotes': 'Older notes.' });
+    await sync.doc.update({ 'system.details.biography.backstory': 'Older.' });
     const run = sync.fireNext();
     await setImmediate();
-    assert.equal(updateCharacter.mock.callCount(), 1);
-
     remote = '**Newer** lore';
     // Bulk sync projects while realtime sync is suppressed.
     sync.state.suppressed = true;
-    await projectDescription(
-      sync.doc,
-      '<p><strong>Newer</strong> lore</p>',
-      remote
-    );
-    await sync.doc.update({
-      'system.details.privateNotes':
-        sync.doc.system.details.privateNotes.replace('lore', 'GM aside'),
-    });
+    await projectCharacter(sync.doc, { backstory: remote });
     patch.resolve();
     await run;
-
     assert.equal(remote, '**Newer** lore');
-    assert.deepEqual(
-      updateCharacter.mock.calls.map(
-        ({ arguments: args }) => args[2].description
-      ),
-      ['Older notes.', '**Newer** lore']
-    );
-  });
-
-  test(`${systemId}: public edits on an NPC projected by 2.2.1 cannot replace its Archivist text`, async (t) => {
-    const legacy = mergeArchivistSection('Runs the ferry.', 'Archivist lore');
-    const { edit, sync } = setupPf2e(t, systemId, 'npc', {
-      blurb: '',
-      publicNotes: legacy,
-      privateNotes: '',
-    });
-    assert.deepEqual(await edit({ blurb: 'Ferry captain' }), []);
-    assert.deepEqual(await edit({ publicNotes: `${legacy}<p>More</p>` }), []);
-
-    await projectDescription(sync.doc, 'Archivist lore');
-    assert.equal(
-      sync.doc.system.details.publicNotes,
-      'Runs the ferry.<p>More</p>'
-    );
-    assert.deepEqual(await edit({ blurb: 'Retired captain' }), []);
-  });
-
-  test(`${systemId}: deleting a 2.2.1 block from public notes cannot replace the Archivist text`, async (t) => {
-    const block = mergeArchivistSection('', 'Archivist lore');
-    for (const [blurb, publicNotes] of [
-      ['', ''],
-      ['Ferry captain', ''],
-      ['', 'Runs the ferry.'],
-    ]) {
-      const { edit, sync } = setupPf2e(t, systemId, 'npc', {
-        blurb,
-        publicNotes: `Runs the ferry.${block}`,
-        privateNotes: '',
-      });
-      // Tracked when the listeners install.
-      await sync.track(sync.doc);
-      assert.deepEqual(await edit({ publicNotes }), []);
-      assert.deepEqual(await edit({ blurb: 'Retired captain' }), []);
-    }
-
-    // Without a 2.2.1 block, clearing public notes does clear Archivist.
-    const { edit, sync } = setupPf2e(t, systemId, 'npc', {
-      blurb: '',
-      publicNotes: 'Runs the ferry.',
-      privateNotes: '',
-    });
-    await sync.track(sync.doc);
-    assert.deepEqual(await edit({ publicNotes: '' }), ['']);
-  });
-
-  test(`${systemId}: PC live sync leaves out unrevealed secrets`, async (t) => {
-    const { edit } = setupPf2e(t, systemId, 'character', {
-      biography: { appearance: '', backstory: '' },
-    });
-    const secret = '<section class="secret" id="s1"><p>A spy.</p></section>';
-    assert.deepEqual(
-      await edit({ 'biography.appearance': `Green cloak.${secret}` }),
-      ['## Appearance\n\nGreen cloak.']
-    );
-    // Editing only the secret changes nothing that Archivist can see.
-    assert.equal(
-      (
-        await edit({
-          'biography.appearance': `Green cloak.${secret.replace('spy', 'thief')}`,
-        })
-      ).length,
-      1
-    );
+    assert.equal(updateCharacter.mock.callCount(), 2);
   });
 }
 
-test('hiding the last visible PC section before a push does not clear Archivist', async (t) => {
-  const biography = {
-    appearance: '',
-    backstory: '',
-    visibility: {},
-  };
-  const { edit, sync } = setupPf2e(t, 'pf2e', 'character', { biography });
-  await sync.doc.update({
-    'system.details.biography.appearance': 'Green cloak.',
+test('hiding the backstory before a push sends nothing', async (t) => {
+  const biography = { appearance: '', backstory: '', visibility: {} };
+  const { edit, sent, sync } = setupPf2e(t, 'pf2e', 'character', {
+    biography,
   });
+  await sync.doc.update({ 'system.details.biography.backstory': 'Lore' });
   assert.equal(sync.timers.size, 1);
-  Object.assign(biography.visibility, {
-    appearance: false,
-    backstory: false,
-    personality: false,
-    campaign: false,
-  });
+  biography.visibility.backstory = false;
   await sync.flush();
-  assert.equal(sync.updateCharacter.mock.callCount(), 0);
+  // A block from Archivist is as hidden as the rest of the section.
+  await edit({ 'biography.backstory': mergeBackstory('Mine.', 'Newer') });
+  assert.deepEqual(sent(), []);
+});
 
-  // Clearing a field that is still visible does clear the description.
-  biography.visibility.appearance = true;
-  assert.deepEqual(await edit({ 'biography.appearance': '' }), ['']);
+test('systems without a backstory field send nothing for an Actor edit', async (t) => {
+  const { edit, sent, sync } = setupPf2e(t, 'dnd5e', 'character', {
+    biography: { value: 'Old bio.' },
+  });
+  sync.track(sync.doc);
+  await edit({ 'biography.value': 'New bio.' });
+  assert.deepEqual(sent(), []);
 });
 
 test('live sync leaves out unrevealed secrets and keeps public and revealed text', async (t) => {
@@ -1062,26 +840,28 @@ test('live sync leaves out unrevealed secrets and keeps public and revealed text
     Utils: {
       ...sharedUtils,
       toMarkdownIfHtml: Utils.toMarkdownIfHtml.bind(Utils),
+      readActorBackstory: (doc) =>
+        Utils.toMarkdownIfHtml(
+          Utils.stripUnrevealedSecrets(doc.system.details.backstory)
+        ),
     },
   });
   const content =
     '<p>Public.</p><section class="secret">Hidden.</section><section class="secret gm\u00a0revealed">Also hidden.</section><section class="secret revealed">Revealed.</section>';
   const sent = [];
-  for (const description of [
+  for (const backstory of [
     content,
-    mergeArchivistSection('<p>Local</p>', `${content}<p>Projected.</p>`),
+    mergeBackstory('<p>Local</p>', `${content}<p>Projected.</p>`),
     // The GM hid the Archivist block itself inside a secret.
-    `<p>Local</p><section class="secret">${mergeArchivistSection('', 'Lore')}</section>`,
+    `<p>Local</p><section class="secret">${mergeBackstory('', 'Lore')}</section>`,
   ]) {
-    const doc = actor('character-1', description);
-    await sync.handleUpdate(doc, { [path]: description });
+    const doc = actor('character-1', backstory);
+    await sync.handleUpdate(doc, { [path]: backstory });
     await sync.flush();
     sent.push(
       sync.updateCharacter.mock.calls
         .slice(sent.length)
-        .map(({ arguments: args }) =>
-          args[2].description.replace(/\s+/g, ' ')
-        )[0]
+        .map(({ arguments: args }) => args[2].backstory.replace(/\s+/g, ' '))[0]
     );
   }
   assert.deepEqual(sent, [
@@ -1091,60 +871,53 @@ test('live sync leaves out unrevealed secrets and keeps public and revealed text
   ]);
 });
 
-for (const { name, html, merge } of [
-  { name: 'HTML', html: true, merge: mergeArchivistSection },
-  { name: 'plain-text', html: false, merge: mergeArchivistPlainSection },
-]) {
-  test(`only edits inside the Archivist block of a ${name} field are pushed`, async (t) => {
-    const sync = setup(t, {
-      pickDescriptionSlot: async () => ({ ...field, html }),
-    });
-    const doc = actor('character-1', merge('Local notes', 'Lore'));
-    const edit = async (from, to) => {
-      const next = doc.system.details.description.replace(from, to);
-      doc.system.details.description = next;
-      await sync.handleUpdate(doc, { [path]: next });
-      await sync.flush();
-      return sync.updateCharacter.mock.calls.map(
-        ({ arguments: args }) => args[2].description
-      );
-    };
-    // Tracked when the listeners install; nothing was projected this session.
-    await sync.track(doc);
-    assert.deepEqual(await edit('Local notes', 'New local notes'), []);
-    assert.deepEqual(await edit('Lore', 'Edited lore'), ['Edited lore']);
-    assert.deepEqual(await edit('New local', 'Newer local'), ['Edited lore']);
-
-    // A projection becomes the new baseline, even while sync is suppressed.
-    sync.state.suppressed = true;
-    doc.system.details.description = merge(
-      doc.system.details.description,
-      'Projected'
+test('only edits inside the Archivist block of the backstory are pushed', async (t) => {
+  const sync = setup(t);
+  const doc = actor('character-1', mergeBackstory('Local notes', 'Lore'));
+  const edit = async (from, to) => {
+    const next = doc.system.details.backstory.replace(from, to);
+    doc.system.details.backstory = next;
+    await sync.handleUpdate(doc, { [path]: next });
+    await sync.flush();
+    return sync.updateCharacter.mock.calls.map(
+      ({ arguments: args }) => args[2].backstory
     );
-    await sync.handleUpdate(doc, { [`flags.${moduleId}.op`]: 'projection' });
-    sync.state.suppressed = false;
-    assert.deepEqual(await edit('Newer local', 'Local'), ['Edited lore']);
-  });
-}
+  };
+  // Tracked when the listeners install; nothing was projected this session.
+  await sync.track(doc);
+  assert.deepEqual(await edit('Local notes', 'New local notes'), []);
+  assert.deepEqual(await edit('Lore', 'Edited lore'), ['Edited lore']);
+  assert.deepEqual(await edit('New local', 'Newer local'), ['Edited lore']);
+
+  // A projection becomes the new baseline, even while sync is suppressed.
+  sync.state.suppressed = true;
+  doc.system.details.backstory = mergeBackstory(
+    doc.system.details.backstory,
+    'Projected'
+  );
+  await sync.handleUpdate(doc, { [`flags.${moduleId}.op`]: 'projection' });
+  sync.state.suppressed = false;
+  assert.deepEqual(await edit('Newer local', 'Local'), ['Edited lore']);
+});
 
 test('editing local notes keeps a pending block edit scheduled', async (t) => {
   const sync = setup(t);
-  const doc = actor('character-1', mergeArchivistSection('Notes', 'Lore'));
+  const doc = actor('character-1', mergeBackstory('Notes', 'Lore'));
   await sync.track(doc);
   for (const [from, to] of [
     ['Lore', 'Edited lore'],
     ['Notes', 'New notes'],
   ]) {
-    doc.system.details.description = doc.system.details.description.replace(
+    doc.system.details.backstory = doc.system.details.backstory.replace(
       from,
       to
     );
-    await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+    await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   }
   await sync.flush();
   assert.deepEqual(
     sync.updateCharacter.mock.calls.map(
-      ({ arguments: args }) => args[2].description
+      ({ arguments: args }) => args[2].backstory
     ),
     ['Edited lore']
   );
@@ -1195,7 +968,7 @@ test('a GM that stops being the active writer during a PATCH drops the queued ed
   await sync.handleUpdate(doc, { [path]: 'Second' });
   const first = sync.fireNext();
   await setImmediate();
-  doc.system.details.description = 'Third';
+  doc.system.details.backstory = 'Third';
   await sync.handleUpdate(doc, { [path]: 'Third' });
   const queued = sync.fireNext();
   sync.state.activeWriter = false;
@@ -1207,37 +980,12 @@ test('a GM that stops being the active writer during a PATCH drops the queued ed
 test('a GM that becomes the active writer does not resend what another GM handled', async (t) => {
   const sync = setup(t);
   sync.state.activeWriter = false;
-  const doc = actor('character-1', mergeArchivistSection('Notes', 'Lore'));
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  const doc = actor('character-1', mergeBackstory('Notes', 'Lore'));
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   sync.state.activeWriter = true;
-  doc.system.details.description = mergeArchivistSection('Edited', 'Lore');
-  await sync.handleUpdate(doc, { [path]: doc.system.details.description });
+  doc.system.details.backstory = mergeBackstory('Edited', 'Lore');
+  await sync.handleUpdate(doc, { [path]: doc.system.details.backstory });
   assert.equal(sync.timers.size, 0);
-});
-
-test('shows a permanent notification when Archivist rejects a long description', async (t) => {
-  const api = new ArchivistApiService();
-  t.mock.method(api, '_request', () =>
-    api._handleResponse(
-      Response.json({ detail: 'Description is too long' }, { status: 422 })
-    )
-  );
-  const updateCharacter = t.mock.method(api, 'updateCharacter');
-  t.mock.method(console, 'error', () => {});
-  const sync = setup(t, { archivistApi: api });
-  const description = 'x'.repeat(10_001);
-  await sync.handleUpdate(actor('character-1', description), {
-    [path]: description,
-  });
-  await sync.flush();
-
-  const result = await updateCharacter.mock.calls[0].result;
-  assert.equal(result.entityName, 'Unknown Character');
-  assert.equal(result.isDescriptionTooLong, true);
-  assert.deepEqual(sync.notify.mock.calls[0].arguments, [
-    'Failed to sync Elowen: Description exceeds the maximum length of 10,000 characters. Please shorten the description and try again.',
-    { permanent: true },
-  ]);
 });
 
 test('a backstory over the schema limit is reported as a backstory', async (t) => {

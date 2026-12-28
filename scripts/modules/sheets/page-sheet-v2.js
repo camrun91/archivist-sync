@@ -8,6 +8,10 @@ import {
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
 import {
+  readSheetHtml,
+  saveCharacterDescription,
+} from '../character-description.js';
+import {
   journalHtmlToMarkdown,
   journalLinkTokens,
   markdownToHtmlKeepingLinks,
@@ -866,6 +870,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       } catch (_) {}
       this._editMode = true;
       this._editingInfo = true;
+      // The editor can save the page before the edit is committed.
+      this._htmlBeforeEdit = readSheetHtml(this._getInfoPage());
       console.log('[Archivist V2 Sheet] Edit mode enabled, calling render...');
       await this.render({ force: true });
       console.log('[Archivist V2 Sheet] Render complete (edit mode ON)');
@@ -888,6 +894,25 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       await this.render({ force: true });
       console.log('[Archivist V2 Sheet] Render complete (edit mode OFF)');
     }
+  }
+
+  /** The primary text page for the Info tab. */
+  _getInfoPage() {
+    const pages = this.document?.pages?.contents || [];
+    const sheetType = this._getArchivistFlags().sheetType || 'entry';
+    return (
+      pages.find((p) => {
+        try {
+          const pFlags = p.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
+          return pFlags.sheetType === sheetType;
+        } catch (_) {
+          return false;
+        }
+      }) ||
+      pages.find((p) => p.type === 'text') ||
+      pages[0] ||
+      null
+    );
   }
 
   /**
@@ -922,20 +947,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       }
     } catch (_) {}
 
-    // Resolve the primary text page for the Info tab
-    const pages = entry?.pages?.contents || [];
-    const infoPage =
-      pages.find((p) => {
-        try {
-          const pFlags = p.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
-          return pFlags.sheetType === (flags.sheetType || 'entry');
-        } catch (_) {
-          return false;
-        }
-      }) ||
-      pages.find((p) => p.type === 'text') ||
-      pages[0] ||
-      null;
+    const infoPage = this._getInfoPage();
 
     // Pull current editor content (unsaved) and update local page
     let html = '';
@@ -1052,10 +1064,16 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         sheetType === 'character'
       ) {
         console.log('[Archivist V2 Sheet] Syncing Character to API');
-        result = await archivistApi.updateCharacter(apiKey, archivistId, {
-          character_name: nameNow,
-          description: html || undefined,
-        });
+        result = await saveCharacterDescription(
+          { archivistApi, apiKey },
+          archivistId,
+          {
+            before: this._htmlBeforeEdit ?? '',
+            after: Utils.toMarkdownIfHtml(html),
+            name: nameNow,
+            fields: { character_name: nameNow },
+          }
+        );
         if (!result.success && result.isDescriptionTooLong) {
           ui.notifications?.error?.(
             `Failed to save ${result.entityName || nameNow}: Description exceeds the maximum length of 10,000 characters. Please shorten the description and try again.`,

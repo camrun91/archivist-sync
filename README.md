@@ -9,10 +9,10 @@ Foundry VTT v14 module to connect your world to the Archivist service. It provid
 - **Guided World Setup (Wizard)**: Validate API key, select an Archivist campaign, and import existing Archivist content (Characters, Items, Locations, Factions, and Recaps).
 - **Archivist Hub**: A consolidated hub window with tabs for PCs, NPCs, Items, Locations, Factions, and Recaps, including quick open, permission toggle, and a "Sync with Archivist" button.
 - **Ask Archivist Chat (Sidebar)**: A streaming RAG chat tab appears in the Foundry sidebar once the world is configured and initialized.
-- **Real‑Time Sync (enabled by default)**: When the campaign is linked and **Real-Time Sync** is on in Module Settings, the GM client mirrors CRUD on Archivist custom journal sheets (PC, NPC, Creature, Item, Location, Faction, Quest, Journal), Location parent changes, linked **Item** updates/deletes, and linked **Actor** description edits. Foundry Actor create and delete hooks do not auto-create or delete Archivist Character records.
+- **Real‑Time Sync (enabled by default)**: When the campaign is linked and **Real-Time Sync** is on in Module Settings, the GM client mirrors CRUD on Archivist custom journal sheets (PC, NPC, Creature, Item, Location, Faction, Quest, Journal), Location parent changes, linked **Item** updates/deletes, and the Backstory of linked Pathfinder 2e and Starfinder 2e PCs. Actor edits never change an Archivist description. Foundry Actor create and delete hooks do not auto-create or delete Archivist Character records.
 - **Safe Markdown Handling**: HTML from Foundry is normalized to Markdown for API writes; Markdown from Archivist is converted to sanitized HTML when writing back to Foundry.
 - **Journal Sheets & Linking**: Custom journal sheets for Characters (PC/NPC), Items, Locations, Factions, and Recaps with drag‑and‑drop linking between sheets. Links are bidirectionally synchronized with Archivist. Location nesting is supported via parent/child and associative links. GM-only Notes tab on every sheet.
-- **Projection (optional)**: System‑agnostic projection of Archivist descriptions into the best-matched core Actor/Item/Scene description field using adapters and schema heuristics; when no compatible field exists, the Archivist journal sheet remains the source of truth (sidecar journals are not used).
+- **Projection (optional)**: System‑agnostic projection of Archivist descriptions into the best-matched core Actor/Item/Scene description field using adapters and schema heuristics; when no compatible field exists, as on Pathfinder 2e and Starfinder 2e PCs, the Archivist journal sheet remains the source of truth (sidecar journals are not used).
 
 ## Installation
 
@@ -95,32 +95,28 @@ Open the Archivist Hub from Scene Controls or the Journal directory header butto
 Real-time sync is **enabled by default** and can be turned off under Module Settings. When active, the GM client mirrors events on linked Archivist journal sheets and related data:
 - Create/Update/Delete on Archivist sheets: Characters (PC/NPC/Creature), Items, Locations, Factions, Quests, Journals
 - Update/Delete on linked Foundry **Items** (including description patches when a linked Item changes)
-- Actor descriptions: Edits to the description field selected by projection on a
-  linked world Actor sync to its Archivist character after a one-second pause.
-  When the field contains an Archivist block, only the text inside that block
-  syncs, and editing the notes around it sends nothing. Clearing the entire
-  field clears the description in Archivist.
-  Pathfinder 2e and Starfinder 2e PCs and NPCs follow different rules:
-  - A PC's Backstory syncs with the Backstory field in Archivist. An edit to any
-    other visible PC biography field sends all of those fields as the
-    description. An edit to an NPC blurb or public notes sends both. Hidden
-    biography fields and NPC private notes never sync.
-  - Both systems hide every PC biography section except Appearance by default.
-    To include a section, such as Backstory, select its eye icon on the
-    Biography tab of the character sheet, then edit that section. Changing
-    visibility does not sync by itself. World Setup exports follow the same rule.
-  - Archivist descriptions go to the PC appearance, which other players can see
-    by default, or to NPC private notes. Archivist backstories go to the PC
-    backstory. After that, live sync sends only the Archivist block in a visible
-    section, and only when you edit that section. If the section is hidden, or the
-    Actor is an NPC, live sync sends nothing. Edits to other fields do not sync,
-    so they cannot replace the Archivist description.
-  - Clearing a visible PC appearance sends the remaining visible description
-    fields. Clearing a visible PC backstory clears it in Archivist. Clearing NPC
-    private notes sends nothing.
+- Archivist character descriptions: Archivist's AI maintains these, so the module
+  protects them.
+  - An edit to a Foundry Actor never changes the description in Archivist.
+  - An edit to the text of an Archivist character sheet updates the description
+    only if Archivist still has the text that you started from, or has none.
+    Otherwise the edit stays in Foundry and a warning tells you. Clearing the
+    sheet does not clear the description.
+- Pathfinder 2e and Starfinder 2e Actors:
+  - A PC's Backstory syncs with the separate Backstory field in Archivist. Edits
+    sync after a one-second pause. Clearing a visible Backstory clears it in
+    Archivist.
+  - These systems hide the Backstory by default, and a hidden Backstory does not
+    sync. To sync it, select its eye icon on the Biography tab of the character
+    sheet, then edit it. Changing visibility does not sync by itself.
+  - A backstory from Archivist goes into a marked block in the PC's Backstory. Any
+    text you already have there stays. After that, only edits inside the block sync.
+  - The module never writes to a PC's Appearance or other biography sections. The
+    Archivist description of a PC is only on its Archivist sheet.
+  - Archivist descriptions of NPCs go to their private notes.
 - Notes:
   - Secret blocks in HTML text and Markdown journal pages do not sync unless they are revealed to players
-  - When several GMs are connected, only the active GM's client sends Actor descriptions
+  - When several GMs are connected, only the active GM's client sends Actor backstories
   - Runs only for GMs, only when a campaign is selected, and only while **Real-Time Sync** is enabled
   - Foundry Actor create and delete do **not** auto-create or delete Archivist Characters
   - Associative sheet drag-and-drop link/unlink actions call the Archivist API directly; Location parent changes require **Real-Time Sync** to be enabled
@@ -166,8 +162,8 @@ Available in Game Settings → Module Settings → Archivist Sync:
 - **API Key** (world): Your Archivist API key (obfuscated in the UI for security)
 - **Allow GM private journal context in chat** (world): When enabled, GM chat requests include private journal context during retrieval; non-GM requests never include it.
 - **Run World Setup Again** (menu): Reset initialization and relaunch the setup wizard
-- **Project Descriptions** (world): When enabled during World Setup (or via the equivalent setting), append an Archivist section into the best-matched system description field on linked Actors/Items.
-- **Real-Time Sync** (world): Toggle automatic mirroring of linked sheet CRUD, Location parent changes, linked Item updates/deletes, and linked Actor description edits to Archivist. Associative link/unlink from sheet drag-and-drop uses the API directly regardless of this setting.
+- **Project Descriptions** (world): When enabled during World Setup (or via the equivalent setting), append an Archivist section into the best-matched system description field on linked Actors/Items. Pathfinder 2e and Starfinder 2e PCs get only their Archivist backstory.
+- **Real-Time Sync** (world): Toggle automatic mirroring of linked sheet CRUD, Location parent changes, linked Item updates/deletes, and PF2e/SF2e PC backstory edits to Archivist. Associative link/unlink from sheet drag-and-drop uses the API directly regardless of this setting.
 
 ## API Details
 

@@ -20,9 +20,9 @@ function defaultHeuristics() {
 
 const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
 // Where Archivist text lands for each PF2e-family actor type.
+const PF2E_NPC_LEGACY_SLOT = 'system.details.publicNotes'; // Up to 2.2.1.
 const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
   ['npc', 'system.details.privateNotes'],
-  ['character', 'system.details.biography.appearance'],
   ['party', 'system.details.description'],
   ['hazard', 'system.details.description'],
   ['loot', 'system.details.description'],
@@ -30,9 +30,9 @@ const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
 ]);
 
 // Leaf field names we are willing to project prose into when a candidate is
-// discovered by schema probing.
+// discovered by schema probing. Appearance is left out: it is the player's own.
 const PROSE_LEAF_ALLOW =
-  /^(description|biography|bio|background|backstory|notes|publicNotes|appearance|summary|value|public)$/i;
+  /^(description|biography|bio|background|backstory|notes|publicNotes|summary|value|public)$/i;
 // Generic leaves that are only prose when nested in a known container.
 // `system.value` / `system.public` are often mechanical (price, quantity) and
 // must not be treated as a sheet description just because Array#every is true
@@ -213,6 +213,11 @@ export async function pickDescriptionSlot(doc, { silent = false } = {}) {
       });
     }
 
+    // PF2e PCs only have fields that the player writes. The full description
+    // stays on the Archivist sheet.
+    if (PF2E_FAMILY_SYSTEMS.has(systemId) && actorType === 'character')
+      return { kind: 'none' };
+
     // Dynamic front-of-queue candidates when we can infer subtype
     /** @type {{ path: string, weight: number, html?: boolean }[]} */
     let dynamic = [];
@@ -258,89 +263,81 @@ function readStoredField(doc, path) {
   return String(foundry.utils.getProperty(source, path) ?? '');
 }
 
-const sameText = (a, b) => {
-  const normalize = (html) =>
-    Utils.toMarkdownIfHtml(html).replace(/\s+/g, ' ').trim();
-  return normalize(a) === normalize(b);
-};
+/** Merge a block into a field, without repeating text the field already has. */
+function mergeOnce(current, html, field) {
+  return !hasArchivistSection(current) && Utils.isSameText(current, html)
+    ? toArchivistBlock(current, field)
+    : mergeArchivistSection(current, html, field);
+}
+
+/** @returns {boolean} whether 2.2.1 left Archivist text in an NPC's public notes */
+function hasLegacyDescription(actor) {
+  return (
+    PF2E_FAMILY_SYSTEMS.has(Utils.getSystemId()) &&
+    String(actor?.type || '').toLowerCase() === 'npc' &&
+    hasArchivistSection(foundry.utils.getProperty(actor, PF2E_NPC_LEGACY_SLOT))
+  );
+}
 
 /**
- * Write Archivist text into the fields that show it, in one update. An Actor
- * whose description an earlier version put in another field has it moved to the
- * description slot, unless this projection brings newer text.
+ * Write Archivist text into the fields that show it, in one update. It only
+ * adds or replaces an Archivist block, so other text in the field stays. An NPC
+ * description in public notes moves to the slot, unless newer text replaces it.
  * @param {ClientDocument} doc
  * @param {object} texts - `html` to store, and `markdown` as Archivist stores
  *   it, which live sync restores if an older outgoing edit overwrites it
- * @param {{ html: string, markdown: string }} [texts.description]
+ * @param {{ html: string, markdown?: string }} [texts.description]
  * @param {{ html: string, markdown: string }} [texts.backstory] - ignored when
  *   the Actor has no backstory field
  * @returns {Promise<{ target: 'field', path: string } | { target: 'none' }>}
  */
 async function projectTexts(doc, { description, backstory }) {
-  const slot = await pickDescriptionSlot(doc);
-  if (slot.kind !== 'field') return { target: 'none' };
-
   const update = {};
-  const read = (path) => update[path] ?? readStoredField(doc, path);
-  const options = {};
-
-  const legacyPath =
-    doc?.documentName === 'Actor' ? Utils.getLegacyDescriptionPath(doc) : null;
-  if (legacyPath) {
-    const legacy = read(legacyPath);
-    update[legacyPath] = removeArchivistSection(legacy);
-    const current = read(slot.path);
-    if (!description && !hasArchivistSection(current)) {
-      const text = extractArchivistSection(legacy);
-      // The same text twice in one field would only be noise.
-      update[slot.path] = sameText(current, text)
-        ? toArchivistBlock(current)
-        : mergeArchivistSection(current, text);
+  const slot = await pickDescriptionSlot(doc);
+  if (slot.kind === 'field') {
+    const current = readStoredField(doc, slot.path);
+    if (hasLegacyDescription(doc)) {
+      const legacy = readStoredField(doc, PF2E_NPC_LEGACY_SLOT);
+      update[PF2E_NPC_LEGACY_SLOT] = removeArchivistSection(legacy);
+      if (!description && !hasArchivistSection(current))
+        update[slot.path] = mergeOnce(current, extractArchivistSection(legacy));
     }
-  }
-  if (description) {
-    update[slot.path] = slot.html
-      ? mergeArchivistSection(read(slot.path), description.html)
-      : mergeArchivistPlainSection(read(slot.path), description.html);
-    options.projectedDescription = description.markdown;
+    if (description)
+      update[slot.path] = slot.html
+        ? mergeArchivistSection(current, description.html)
+        : mergeArchivistPlainSection(current, description.html);
   }
   const backstoryPath = Utils.getActorBackstoryPath(doc);
+  const options = {};
   if (backstory && backstoryPath) {
-    update[backstoryPath] = mergeArchivistSection(
-      read(backstoryPath),
+    update[backstoryPath] = mergeOnce(
+      readStoredField(doc, backstoryPath),
       backstory.html,
       'backstory'
     );
     options.projectedBackstory = backstory.markdown;
   }
-  if (!Object.keys(update).length) return { target: 'none' };
+  const paths = Object.keys(update);
+  if (!paths.length) return { target: 'none' };
 
   console.log('[Projection] Updating doc fields with Archivist content', {
-    paths: Object.keys(update),
+    paths,
   });
   update[`flags.${CONFIG.MODULE_ID}.op`] =
     foundry.utils?.randomID?.() || Math.random().toString(36).slice(2);
   update[`flags.${CONFIG.MODULE_ID}.lastProjectionAt`] = Date.now();
   await doc.update(update, { render: false, [CONFIG.MODULE_ID]: options });
-  return { target: 'field', path: slot.path };
+  return { target: 'field', path: slot.path ?? backstoryPath };
 }
 
 /**
  * Project an Archivist description into the document's description slot.
  * @param {ClientDocument} doc
  * @param {string} archivistHtml
- * @param {string} [archivistMarkdown] - the text as stored in Archivist
  */
-export async function projectDescription(
-  doc,
-  archivistHtml,
-  archivistMarkdown = Utils.toMarkdownIfHtml(archivistHtml)
-) {
+export async function projectDescription(doc, archivistHtml) {
   return projectTexts(doc, {
-    description: {
-      html: String(archivistHtml ?? ''),
-      markdown: archivistMarkdown,
-    },
+    description: { html: String(archivistHtml ?? '') },
   });
 }
 
@@ -364,8 +361,8 @@ export async function projectCharacter(actor, character) {
 }
 
 /**
- * Move Archivist descriptions that earlier versions put in another field. This
- * changes where Foundry shows the text and sends nothing to Archivist.
+ * Move Archivist descriptions that 2.2.1 put in NPC public notes to private
+ * notes. This sends nothing to Archivist.
  * @param {Iterable<Actor>} actors
  * @returns {Promise<string[]>} the names of the Actors that changed
  */
@@ -374,7 +371,7 @@ export async function migrateLegacyDescriptions(actors) {
   for (const actor of actors ?? []) {
     try {
       if (!actor.getFlag(CONFIG.MODULE_ID, 'archivistId')) continue;
-      if (!Utils.getLegacyDescriptionPath(actor)) continue;
+      if (!hasLegacyDescription(actor)) continue;
       const { target } = await projectTexts(actor, {});
       if (target === 'field') moved.push(actor.name);
     } catch (e) {

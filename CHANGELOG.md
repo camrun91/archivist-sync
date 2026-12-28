@@ -10,42 +10,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.3.0-beta] - 2026-12-22
 
 ### Added
-- Edits to a linked Foundry Actor’s description sync back to its Archivist
-  character after a one-second pause. Descriptions projected from Archivist
-  do not trigger a write back, and neither do edits to the notes around an
-  Archivist block. When several GMs are connected, only the active GM's client
-  sends the edit.
 - Pathfinder 2e and Starfinder 2e PCs now sync their Backstory with the separate
   Backstory field in Archivist, in World Setup, in imports, and in live edits.
-  Earlier betas sent it as part of the description.
+  Live edits sync after a one-second pause, and only while the player's Backstory
+  is visible. When several GMs are connected, only the active GM's client sends
+  the edit. Earlier betas sent the Backstory as part of the description.
 
 ### Changed
-- Pathfinder 2e and Starfinder 2e PC exports combine the other visible biography
-  fields into one description. NPC exports include both the blurb and public notes.
-- Incoming Archivist descriptions go to the Appearance section of Pathfinder 2e
-  and Starfinder 2e PCs instead of Backstory. These systems show Appearance to
-  other players by default and hide Backstory, so check a PC's Appearance if its
-  Archivist description holds something the party should not see.
-- When a GM first loads a world after this update, descriptions that earlier
-  versions put in a PC's Backstory move to Appearance, and those in an NPC's public
-  notes move to private notes. Your own text around them stays where it is, and
-  nothing is sent to Archivist.
+- Edits to a Foundry Actor no longer change its description in Archivist, in any
+  system. Earlier 2.3.0 betas sent them, which could replace text that Archivist's
+  AI wrote.
+- Saving an Archivist character sheet sends the description only if you changed it
+  and Archivist still has the text that you started from, or has none. Otherwise
+  the edit stays in Foundry and a warning tells you. Clearing the sheet no longer
+  clears the description in Archivist.
+- Archivist descriptions are no longer written to Pathfinder 2e and Starfinder 2e
+  PCs. The full description stays on the Archivist sheet, and the PC's Appearance
+  is never changed. A description that an earlier version put in a PC's Backstory
+  stays there until a backstory from Archivist replaces it. It does not sync, and
+  you can delete it.
+- Pathfinder 2e and Starfinder 2e PCs that World Setup creates in Archivist start
+  with a description made from their visible biography fields other than the
+  Backstory. NPCs start with their blurb and public notes.
 - Hidden PC biography sections no longer export. These systems hide every section
-  except Appearance by default, so a PC's backstory exports only after you make it
+  except Appearance by default, so a PC's Backstory exports only after you make it
   visible on the character sheet.
 - Incoming Archivist descriptions go to Pathfinder 2e and Starfinder 2e NPC private
-  notes by default.
+  notes. When a GM first loads a world after this update, descriptions that earlier
+  versions put in public notes move to private notes. Your own text around them
+  stays where it is, and nothing is sent to Archivist.
 - Secret blocks that are not revealed to players are left out when Actor, Item,
   and journal text is prepared for Archivist, including Markdown journal pages.
 
 ### Fixed
 - Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the
   same fields as Pathfinder 2e.
-- In PF2e and SF2e, party, hazard, loot, and vehicle Actors now sync their
-  description to and from `system.details.description`. Actor reads no longer
+- In PF2e and SF2e, party, hazard, loot, and vehicle Actors now use
+  `system.details.description` for their description. Actor reads no longer
   check the nonexistent `system.details.notes.description` field.
-- Outbound sync, including live Actor edits, excludes GM descriptions, NPC private
-  notes, hidden PC biography fields, and unidentified Item descriptions
+- Outbound sync excludes GM descriptions, NPC private notes, hidden PC biography fields, and unidentified Item descriptions
   (`description.gm`, `identification.unidentified`).
 - Markdown-to-HTML storage sanitization uses `foundry.utils.cleanHTML` (v14 API)
   instead of the removed `TextEditor.cleanHTML` helper.

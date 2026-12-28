@@ -32,12 +32,10 @@ const common = {
 function createPf2eSlots() {
   return {
     Actor: [
-      // PCs: prefer appearance, since Archivist keeps the backstory in a field of
-      // its own; NPCs: prefer privateNotes, so players with limited permission
-      // never see Archivist text; party, hazard, loot and vehicle:
-      // description. Since we can't branch here by type, push all three above
-      // the common fields and let the resolver keep only paths that exist.
-      { path: 'system.details.biography.appearance', weight: 120, html: true },
+      // NPCs: prefer privateNotes, so players with limited permission never see
+      // Archivist text; party, hazard, loot and vehicle: description. PCs get no
+      // description. Since we can't branch here by type, push both above the
+      // common fields and let the resolver keep only paths that exist.
       { path: 'system.details.privateNotes', weight: 115, html: true },
       { path: 'system.details.description', weight: 110, html: true },
       ...common.Actor,

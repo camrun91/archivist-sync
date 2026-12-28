@@ -33,10 +33,12 @@ globalThis.foundry = {
 };
 globalThis.game = { system: { id: 'pf2e' } };
 
-const { AdapterRegistry } =
-  await import('../scripts/modules/projection/adapter-registry.js');
-const { SlotResolver } =
-  await import('../scripts/modules/projection/slot-resolver.js');
+const { AdapterRegistry } = await import(
+  '../scripts/modules/projection/adapter-registry.js'
+);
+const { SlotResolver } = await import(
+  '../scripts/modules/projection/slot-resolver.js'
+);
 const { Utils } = await import('../scripts/modules/utils.js');
 
 after(() => {
@@ -78,18 +80,13 @@ for (const sid of SYSTEMS) {
     const adapter = AdapterRegistry.getAdapter();
     assert.equal(adapter?.id, sid);
     const paths = AdapterRegistry.getCandidates('Actor').map((c) => c.path);
-    assert.deepEqual(paths.slice(0, 3), [
-      'system.details.biography.appearance',
+    assert.deepEqual(paths.slice(0, 2), [
       'system.details.privateNotes',
       'system.details.description',
     ]);
+    // A PC's biography is the player's own text.
+    assert.ok(!paths.some((path) => /appearance|backstory/.test(path)));
     const candidates = AdapterRegistry.getCandidates('Actor');
-    const looksIdx = paths.indexOf('system.details.biography.appearance');
-    const notesIdx = paths.indexOf('system.details.privateNotes');
-    const descIdx = paths.indexOf('system.details.description');
-    assert.ok(looksIdx >= 0 && notesIdx >= 0 && descIdx >= 0);
-    assert.ok(looksIdx < descIdx);
-    assert.ok(notesIdx < descIdx);
     const description = candidates.find(
       (c) => c.path === 'system.details.description'
     );
@@ -102,16 +99,6 @@ for (const sid of SYSTEMS) {
   test(`${sid}: system id is matched case-insensitively`, () => {
     useSystem(sid.toUpperCase());
     assert.equal(AdapterRegistry.getAdapter()?.id, sid);
-  });
-
-  test(`${sid}: character projects into biography.appearance`, async () => {
-    useSystem(sid);
-    const slot = await SlotResolver.pickDescriptionSlot(realistic.character());
-    assert.deepEqual(slot, {
-      kind: 'field',
-      path: 'system.details.biography.appearance',
-      html: true,
-    });
   });
 
   test(`${sid}: npc projects into privateNotes`, async () => {
@@ -173,23 +160,16 @@ for (const sid of SYSTEMS) {
     });
   }
 
-  test(`${sid}: character reads the biography and writes appearance`, async () => {
+  test(`${sid}: character reads the biography and never writes a description`, async () => {
     useSystem(sid);
     const doc = realistic.character('Grew up in Absalom');
     assert.equal(
       Utils.readActorDescription(doc),
       '## Appearance\n\nGrew up in Absalom'
     );
-    assert.equal(
-      Utils.getActorDescriptionWritePath(doc),
-      'system.details.biography.appearance'
-    );
-    const updates = [];
-    doc.update = async (data) => updates.push(data);
+    assert.equal(Utils.getActorDescriptionWritePath(doc), null);
+    doc.update = () => assert.fail('Updated the Actor');
     await Utils.projectActorDescription(doc, 'Hero');
-    assert.deepEqual(Object.keys(updates[0]), [
-      'system.details.biography.appearance',
-    ]);
   });
 
   test(`${sid}: npc reads public fields and writes privateNotes`, async () => {
