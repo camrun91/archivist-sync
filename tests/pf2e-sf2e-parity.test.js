@@ -66,7 +66,7 @@ function actorOf(type, details) {
 
 const realistic = {
   character: (text = '') =>
-    actorOf('character', { biography: { backstory: text } }),
+    actorOf('character', { biography: { appearance: text } }),
   npc: (text = '') =>
     actorOf('npc', { publicNotes: text, privateNotes: 'gm only' }),
   description: (type, text = '') => actorOf(type, { description: text }),
@@ -79,16 +79,16 @@ for (const sid of SYSTEMS) {
     assert.equal(adapter?.id, sid);
     const paths = AdapterRegistry.getCandidates('Actor').map((c) => c.path);
     assert.deepEqual(paths.slice(0, 3), [
-      'system.details.biography.backstory',
+      'system.details.biography.appearance',
       'system.details.privateNotes',
       'system.details.description',
     ]);
     const candidates = AdapterRegistry.getCandidates('Actor');
-    const backIdx = paths.indexOf('system.details.biography.backstory');
+    const looksIdx = paths.indexOf('system.details.biography.appearance');
     const notesIdx = paths.indexOf('system.details.privateNotes');
     const descIdx = paths.indexOf('system.details.description');
-    assert.ok(backIdx >= 0 && notesIdx >= 0 && descIdx >= 0);
-    assert.ok(backIdx < descIdx);
+    assert.ok(looksIdx >= 0 && notesIdx >= 0 && descIdx >= 0);
+    assert.ok(looksIdx < descIdx);
     assert.ok(notesIdx < descIdx);
     const description = candidates.find(
       (c) => c.path === 'system.details.description'
@@ -104,12 +104,12 @@ for (const sid of SYSTEMS) {
     assert.equal(AdapterRegistry.getAdapter()?.id, sid);
   });
 
-  test(`${sid}: character projects into biography.backstory`, async () => {
+  test(`${sid}: character projects into biography.appearance`, async () => {
     useSystem(sid);
     const slot = await SlotResolver.pickDescriptionSlot(realistic.character());
     assert.deepEqual(slot, {
       kind: 'field',
-      path: 'system.details.biography.backstory',
+      path: 'system.details.biography.appearance',
       html: true,
     });
   });
@@ -173,22 +173,22 @@ for (const sid of SYSTEMS) {
     });
   }
 
-  test(`${sid}: character reads the biography and writes backstory`, async () => {
+  test(`${sid}: character reads the biography and writes appearance`, async () => {
     useSystem(sid);
     const doc = realistic.character('Grew up in Absalom');
     assert.equal(
       Utils.readActorDescription(doc),
-      '## Backstory\n\nGrew up in Absalom'
+      '## Appearance\n\nGrew up in Absalom'
     );
     assert.equal(
       Utils.getActorDescriptionWritePath(doc),
-      'system.details.biography.backstory'
+      'system.details.biography.appearance'
     );
     const updates = [];
     doc.update = async (data) => updates.push(data);
     await Utils.projectActorDescription(doc, 'Hero');
     assert.deepEqual(Object.keys(updates[0]), [
-      'system.details.biography.backstory',
+      'system.details.biography.appearance',
     ]);
   });
 

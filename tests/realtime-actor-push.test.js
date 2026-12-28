@@ -17,9 +17,8 @@ import { Utils } from '../scripts/modules/utils.js';
 import { ArchivistApiService } from '../scripts/services/archivist-api.js';
 
 globalThis.Hooks = { on() {} };
-const { projectDescription } = await import(
-  '../scripts/modules/projection/slot-resolver.js'
-);
+const { migrateLegacyDescriptions, projectCharacter, projectDescription } =
+  await import('../scripts/modules/projection/slot-resolver.js');
 
 const moduleId = 'archivist-sync';
 const path = 'system.details.description';
@@ -28,6 +27,8 @@ const field = { kind: 'field', path, html: true };
 const sharedUtils = {
   markMarkdownPayload: Utils.markMarkdownPayload.bind(Utils),
   getComposedDescriptionPaths: () => null,
+  getActorBackstoryPath: () => null,
+  getLegacyDescriptionPath: () => null,
   isRestrictedDescriptionPath: Utils.isRestrictedDescriptionPath,
   stripUnrevealedSecrets: Utils.stripUnrevealedSecrets.bind(Utils),
 };
@@ -737,6 +738,11 @@ function setupPf2e(t, systemId, type, details, overrides = {}) {
   return {
     details,
     sync: { ...sync, doc },
+    /** Every payload sent so far. */
+    sent: () =>
+      sync.updateCharacter.mock.calls.map(({ arguments: args }) => ({
+        ...Object.fromEntries(Object.entries(args[2])),
+      })),
     /** Write fields under `system.details`, then return every sent description. */
     async edit(changes) {
       await doc.update(
@@ -778,31 +784,140 @@ for (const systemId of ['pf2e', 'sf2e']) {
     const biography = {
       appearance: 'Green cloak.',
       backstory: 'Raised in Otari.',
+      beliefs: 'Be kind.',
       allies: 'A secret patron.',
       visibility: { campaign: false },
     };
     const { edit } = setupPf2e(t, systemId, 'character', { biography });
-    const visible =
-      '## Appearance\n\nRed cloak.\n\n## Backstory\n\nRaised in Otari.';
+    const visible = '## Appearance\n\nRed cloak.\n\n## Beliefs\n\nBe kind.';
     assert.deepEqual(await edit({ 'biography.allies': 'A new patron.' }), []);
     assert.deepEqual(await edit({ 'biography.appearance': 'Red cloak.' }), [
       visible,
     ]);
 
     // Once projected, the block is the whole Archivist description.
-    const backstory = mergeArchivistSection('Local', 'Archivist text');
-    assert.deepEqual(await edit({ 'biography.backstory': backstory }), [
+    const appearance = mergeArchivistSection('Local', 'Archivist text');
+    assert.deepEqual(await edit({ 'biography.appearance': appearance }), [
       visible,
       'Archivist text',
     ]);
 
     // Resending the block after an unrelated edit could replace newer text.
-    assert.equal((await edit({ 'biography.appearance': 'Bald.' })).length, 2);
+    assert.equal((await edit({ 'biography.beliefs': 'Be bold.' })).length, 2);
 
-    biography.visibility.backstory = false;
-    assert.equal((await edit({ 'biography.backstory': 'x' })).length, 2);
-    biography.backstory = backstory;
-    assert.equal((await edit({ 'biography.appearance': 'Old.' })).length, 2);
+    biography.visibility.appearance = false;
+    assert.equal((await edit({ 'biography.appearance': 'x' })).length, 2);
+    biography.appearance = appearance;
+    assert.equal((await edit({ 'biography.beliefs': 'Be wary.' })).length, 2);
+  });
+
+  test(`${systemId}: a visible PC backstory syncs to the Archivist backstory alone`, async (t) => {
+    const biography = {
+      appearance: 'Green cloak.',
+      backstory: 'Raised in Otari.',
+      visibility: { backstory: false },
+    };
+    const { edit, sent } = setupPf2e(t, systemId, 'character', { biography });
+    await edit({ 'biography.backstory': 'Raised by wolves.' });
+    // Showing it is not an edit.
+    await edit({ 'biography.visibility.backstory': true });
+    assert.deepEqual(sent(), []);
+
+    await edit({ 'biography.backstory': 'Raised by bears.' });
+    assert.deepEqual(sent(), [{ backstory: 'Raised by bears.' }]);
+
+    // Once projected, only the block is the Archivist backstory.
+    const block = mergeArchivistSection('Mine.', 'Lore', 'backstory');
+    await edit({ 'biography.backstory': block });
+    await edit({ 'biography.backstory': block.replace('Mine', 'Ours') });
+    assert.deepEqual(sent().slice(1), [{ backstory: 'Lore' }]);
+
+    await edit({ 'biography.backstory': '' });
+    assert.deepEqual(sent().slice(2), [{ backstory: '' }]);
+  });
+
+  test(`${systemId}: one update to both fields sends each to its own Archivist field`, async (t) => {
+    const { edit, sent } = setupPf2e(t, systemId, 'character', {
+      biography: { appearance: '', backstory: '' },
+    });
+    await edit({
+      'biography.appearance': 'Tall.',
+      'biography.backstory': 'Old.',
+    });
+    assert.deepEqual(sent(), [
+      { description: '## Appearance\n\nTall.' },
+      { backstory: 'Old.' },
+    ]);
+  });
+
+  test(`${systemId}: projecting one field keeps a pending edit to the other`, async (t) => {
+    const { sent, sync } = setupPf2e(t, systemId, 'character', {
+      biography: { appearance: 'Tall.', backstory: 'Old.' },
+    });
+    await sync.doc.update({ 'system.details.biography.backstory': 'New.' });
+    await projectCharacter(sync.doc, { description: 'Archivist looks' });
+    await sync.flush();
+    assert.deepEqual(sent(), [{ backstory: 'New.' }]);
+
+    await sync.doc.update({ 'system.details.biography.backstory': 'Newer.' });
+    await projectCharacter(sync.doc, { backstory: 'Archivist lore' });
+    await sync.flush();
+    assert.equal(sent().length, 1);
+  });
+
+  test(`${systemId}: moving an old description out of the backstory sends nothing and unblocks both fields`, async (t) => {
+    const biography = {
+      appearance: 'Tall.',
+      backstory: mergeArchivistSection('Raised in Otari.', 'Archivist looks'),
+      beliefs: 'Be kind.',
+    };
+    const { edit, sent, sync } = setupPf2e(t, systemId, 'character', {
+      biography,
+    });
+    await sync.track(sync.doc);
+    // Until the move, neither field can say what belongs in Archivist.
+    await edit({ 'biography.appearance': 'Short.' });
+    await edit({ 'biography.backstory': `${biography.backstory}<p>More</p>` });
+    assert.deepEqual(sent(), []);
+
+    assert.deepEqual(await migrateLegacyDescriptions([sync.doc]), ['Elowen']);
+    await sync.flush();
+    assert.deepEqual(sent(), []);
+    assert.equal(biography.backstory, 'Raised in Otari.<p>More</p>');
+    assert.equal(
+      biography.appearance,
+      mergeArchivistSection('Short.', 'Archivist looks')
+    );
+
+    await edit({ 'biography.beliefs': 'Be bold.' });
+    assert.deepEqual(sent(), []);
+    await edit({ 'biography.backstory': 'Raised at sea.' });
+    await edit({
+      'biography.appearance': biography.appearance.replace('looks', 'sees'),
+    });
+    assert.deepEqual(sent(), [
+      { backstory: 'Raised at sea.' },
+      { description: 'Archivist sees' },
+    ]);
+  });
+
+  test(`${systemId}: deleting an old description from the backstory cannot replace or clear Archivist text`, async (t) => {
+    const { edit, sent, sync } = setupPf2e(t, systemId, 'character', {
+      biography: {
+        appearance: 'Tall.',
+        backstory: mergeArchivistSection('', 'Archivist looks'),
+      },
+    });
+    await sync.track(sync.doc);
+    await edit({
+      'biography.backstory': mergeArchivistSection('', 'Edited looks'),
+    });
+    await edit({ 'biography.backstory': '' });
+    await edit({ 'biography.appearance': 'Short.' });
+    assert.deepEqual(sent(), []);
+
+    await edit({ 'biography.backstory': 'Raised in Otari.' });
+    assert.deepEqual(sent(), [{ backstory: 'Raised in Otari.' }]);
   });
 
   test(`${systemId}: a projection during an in-flight NPC PATCH restores the newer Archivist text`, async (t) => {
@@ -1123,6 +1238,35 @@ test('shows a permanent notification when Archivist rejects a long description',
     'Failed to sync Elowen: Description exceeds the maximum length of 10,000 characters. Please shorten the description and try again.',
     { permanent: true },
   ]);
+});
+
+test('a backstory over the schema limit is reported as a backstory', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const detail = [
+    {
+      type: 'string_too_long',
+      loc: ['body', 'backstory'],
+      msg: 'String should have at most 20000 characters',
+      input: 'A long description of the exceeds maximum kind',
+    },
+  ];
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ detail }, { status: 422 })
+  );
+  const { sync } = setupPf2e(
+    t,
+    'pf2e',
+    'character',
+    { biography: { appearance: '', backstory: '' } },
+    { archivistApi: new ArchivistApiService() }
+  );
+  await sync.doc.update({ 'system.details.biography.backstory': 'Long.' });
+  await sync.flush();
+  assert.equal(sync.notify.mock.callCount(), 1);
+  assert.match(
+    sync.notify.mock.calls[0].arguments[0],
+    /Elowen: Backstory exceeds the maximum length of 20,000 characters/
+  );
 });
 
 test('HTML extraction round-trips with merge and preserves surrounding notes', () => {

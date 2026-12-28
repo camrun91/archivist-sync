@@ -101,20 +101,23 @@ Real-time sync is **enabled by default** and can be turned off under Module Sett
   syncs, and editing the notes around it sends nothing. Clearing the entire
   field clears the description in Archivist.
   Pathfinder 2e and Starfinder 2e PCs and NPCs follow different rules:
-  - An edit to a visible PC biography field sends all visible biography fields,
-    and an edit to an NPC blurb or public notes sends both. Hidden biography
-    fields and NPC private notes never sync.
+  - A PC's Backstory syncs with the Backstory field in Archivist. An edit to any
+    other visible PC biography field sends all of those fields as the
+    description. An edit to an NPC blurb or public notes sends both. Hidden
+    biography fields and NPC private notes never sync.
   - Both systems hide every PC biography section except Appearance by default.
     To include a section, such as Backstory, select its eye icon on the
-    Biography tab of the character sheet, then edit a visible field. Changing
+    Biography tab of the character sheet, then edit that section. Changing
     visibility does not sync by itself. World Setup exports follow the same rule.
-  - Archivist descriptions go to the PC backstory or to NPC private notes. After
-    that, live sync sends only the Archivist block in a visible backstory, and
-    only when you edit the backstory. If the backstory is hidden, or the Actor is
-    an NPC, live sync sends nothing. Edits to other fields do not sync, so they
-    cannot replace the Archivist description.
-  - Clearing a visible PC backstory sends the remaining visible fields. Clearing
-    NPC private notes sends nothing.
+  - Archivist descriptions go to the PC appearance, which other players can see
+    by default, or to NPC private notes. Archivist backstories go to the PC
+    backstory. After that, live sync sends only the Archivist block in a visible
+    section, and only when you edit that section. If the section is hidden, or the
+    Actor is an NPC, live sync sends nothing. Edits to other fields do not sync,
+    so they cannot replace the Archivist description.
+  - Clearing a visible PC appearance sends the remaining visible description
+    fields. Clearing a visible PC backstory clears it in Archivist. Clearing NPC
+    private notes sends nothing.
 - Notes:
   - Secret blocks in HTML text and Markdown journal pages do not sync unless they are revealed to players
   - When several GMs are connected, only the active GM's client sends Actor descriptions

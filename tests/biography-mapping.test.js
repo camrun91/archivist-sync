@@ -25,7 +25,7 @@ globalThis.document = {
   },
 };
 
-const { SlotResolver } = await import(
+const { SlotResolver, migrateLegacyDescriptions } = await import(
   '../scripts/modules/projection/slot-resolver.js'
 );
 
@@ -53,13 +53,12 @@ const fullBiography = {
   campaignNotes: 'Investigate the ruins.',
 };
 
-test('PF2e PCs export all visible biography fields in order', () => {
+test('PF2e PCs export every visible field except the backstory as their description', () => {
   const actor = pc(fullBiography);
   assert.equal(
     Utils.readActorDescription(actor),
     [
       '## Appearance\n\nGreen cloak.',
-      '## Backstory\n\nRaised in Otari.',
       '## Beliefs\n\nEveryone deserves a second chance.',
       '## Edicts\n\n- Help a traveler.\n- Keep your word.',
       '## Anathema\n\n- Break an oath.',
@@ -70,16 +69,17 @@ test('PF2e PCs export all visible biography fields in order', () => {
     ].join('\n\n')
   );
   assert.deepEqual(Utils.getActorDescriptionReadPaths(actor), [
-    ...Object.keys(fullBiography).map((key) => `system.details.biography.${key}`),
+    ...Object.keys(fullBiography)
+      .filter((key) => key !== 'backstory')
+      .map((key) => `system.details.biography.${key}`),
     'system.details.publicNotes',
     'system.description.value',
   ]);
 });
 
-test('PF2e PC visibility hides appearance, backstory, personality, and campaign groups', () => {
+test('PF2e PC visibility hides appearance, personality, and campaign groups', () => {
   for (const [group, hiddenLabels] of Object.entries({
     appearance: ['Appearance'],
-    backstory: ['Backstory'],
     personality: ['Beliefs', 'Edicts', 'Anathema'],
     campaign: ['Allies', 'Enemies', 'Organizations', 'Campaign Notes'],
   })) {
@@ -88,7 +88,7 @@ test('PF2e PC visibility hides appearance, backstory, personality, and campaign 
     const labels = [...description.matchAll(/^## (.+)$/gm)].map(
       (match) => match[1]
     );
-    assert.equal(labels.length, 9 - hiddenLabels.length, group);
+    assert.equal(labels.length, 8 - hiddenLabels.length, group);
     for (const label of hiddenLabels) assert.ok(!labels.includes(label), label);
   }
 });
@@ -105,6 +105,35 @@ test('PF2e PCs with the default visibility export only their appearance', () => 
     Utils.readActorDescription(pc({ ...fullBiography, visibility })),
     '## Appearance\n\nGreen cloak.'
   );
+  assert.equal(
+    Utils.readActorBackstory(pc({ ...fullBiography, visibility })),
+    null
+  );
+});
+
+test('PF2e PCs export a visible backstory on its own', () => {
+  assert.equal(Utils.readActorBackstory(pc(fullBiography)), 'Raised in Otari.');
+  assert.equal(Utils.readActorBackstory(pc({ backstory: '' })), '');
+  assert.equal(Utils.readActorBackstory(npc({ publicNotes: 'Ferry.' })), null);
+  // A block that an earlier version left there is the description.
+  assert.equal(
+    Utils.readActorBackstory(
+      pc({ backstory: mergeArchivistSection('Mine.', 'Looks') })
+    ),
+    'Mine.'
+  );
+  assert.equal(
+    Utils.readActorBackstory(
+      pc({ backstory: mergeArchivistSection('', 'Lore', 'backstory') })
+    ),
+    'Lore'
+  );
+
+  const payload = (biography) =>
+    Utils.toApiCharacterPayload({ name: 'Hero', ...pc(biography) }, 'world-1');
+  assert.equal(payload(fullBiography).backstory, 'Raised in Otari.');
+  assert.ok(!payload(fullBiography).description.includes('Otari'));
+  assert.ok(!('backstory' in payload({ backstory: '' })));
 });
 
 test('PF2e PC visibility can hide one field within a visible group', () => {
@@ -300,9 +329,150 @@ test('exports drop unrevealed secrets and keep public and revealed text', () => 
   );
 });
 
-test('PF2e PC projection still targets backstory', async () => {
-  const actor = pc({ backstory: '' }, { publicNotes: '<p>Old notes.</p>' });
-  const path = 'system.details.biography.backstory';
+/** Record every update to an Actor without applying it. */
+function recordUpdates(actor) {
+  const updates = [];
+  actor.name = 'Hero';
+  actor.getFlag = () => 'character-1';
+  actor.update = async (update, options) => {
+    const fields = Object.entries(update).filter(([key]) =>
+      key.startsWith('system.')
+    );
+    updates.push({
+      fields: Object.fromEntries(
+        fields.map(([key, value]) => [key.split('.').at(-1), value])
+      ),
+      options: options['archivist-sync'],
+    });
+  };
+  return updates;
+}
+
+test('PF2e PC projection puts each Archivist field in its own section', async () => {
+  const actor = pc({ appearance: 'Tall.', backstory: 'Mine.' });
+  const updates = recordUpdates(actor);
+  await SlotResolver.projectCharacter(actor, {
+    description: 'Looks',
+    backstory: 'Lore',
+  });
+  assert.deepEqual(updates, [
+    {
+      fields: {
+        appearance: mergeArchivistSection(
+          'Tall.',
+          Utils.markdownToStoredHtml('Looks')
+        ),
+        backstory: mergeArchivistSection(
+          'Mine.',
+          Utils.markdownToStoredHtml('Lore'),
+          'backstory'
+        ),
+      },
+      options: { projectedDescription: 'Looks', projectedBackstory: 'Lore' },
+    },
+  ]);
+
+  await SlotResolver.projectCharacter(actor, { description: '', backstory: null });
+  assert.equal(updates.length, 1);
+  await SlotResolver.projectCharacter(actor, { backstory: 'Lore' });
+  assert.deepEqual(Object.keys(updates[1].fields), ['backstory']);
+});
+
+test('PF2e PC projection replaces an old description block in the backstory', async () => {
+  const actor = pc({
+    appearance: '',
+    backstory: mergeArchivistSection('Mine.', 'Old looks'),
+  });
+  const updates = recordUpdates(actor);
+  await SlotResolver.projectCharacter(actor, {
+    description: 'New looks',
+    backstory: 'Lore',
+  });
+  const { appearance, backstory } = updates[0].fields;
+  assert.ok(appearance.includes('New looks'));
+  assert.ok(backstory.startsWith('Mine.') && backstory.includes('Lore'));
+  assert.ok(!`${appearance}${backstory}`.includes('Old looks'));
+});
+
+test('systems without a backstory field ignore the Archivist backstory', async () => {
+  const actor = npc({ publicNotes: '', privateNotes: '' });
+  const updates = recordUpdates(actor);
+  await SlotResolver.projectCharacter(actor, {
+    description: 'Looks',
+    backstory: 'Lore',
+  });
+  assert.deepEqual(Object.keys(updates[0].fields), ['privateNotes']);
+});
+
+test('migration moves old descriptions once and leaves other Actors alone', async () => {
+  const oldPc = pc({
+    appearance: '<p>Tall.</p>',
+    backstory: mergeArchivistSection('<p>Mine.</p>', '<p>Looks</p>'),
+  });
+  // The Archivist description was the PC's appearance all along.
+  const samePc = pc({
+    appearance: '<p><em>Tall</em> and  thin.</p>',
+    backstory: mergeArchivistSection('', '<p><em>Tall</em> and thin.</p>'),
+  });
+  const oldNpc = npc({
+    publicNotes: mergeArchivistSection('<p>Ferry.</p>', '<p>Lore</p>'),
+    privateNotes: '',
+  });
+  // Newer text already arrived in the right field.
+  const updatedNpc = npc({
+    publicNotes: mergeArchivistSection('<p>Ferry.</p>', '<p>Lore</p>'),
+    privateNotes: mergeArchivistSection('', '<p>Newer lore</p>'),
+  });
+  const done = pc({
+    appearance: mergeArchivistSection('', '<p>Looks</p>'),
+    backstory: mergeArchivistSection('', '<p>Lore</p>', 'backstory'),
+  });
+  const plain = npc({ publicNotes: 'Ferry.', privateNotes: '' });
+  const unlinked = pc({ backstory: mergeArchivistSection('', 'Looks') });
+
+  const actors = [oldPc, samePc, oldNpc, updatedNpc, done, plain, unlinked];
+  const updates = actors.map(recordUpdates);
+  unlinked.getFlag = () => undefined;
+  assert.equal((await migrateLegacyDescriptions(actors)).length, 4);
+
+  assert.deepEqual(
+    updates.map((calls) => calls.map(({ fields }) => fields)),
+    [
+      [
+        {
+          backstory: '<p>Mine.</p>',
+          appearance: mergeArchivistSection('<p>Tall.</p>', '<p>Looks</p>'),
+        },
+      ],
+      [
+        {
+          backstory: '',
+          appearance: mergeArchivistSection(
+            '',
+            '<p><em>Tall</em> and  thin.</p>'
+          ),
+        },
+      ],
+      [
+        {
+          publicNotes: '<p>Ferry.</p>',
+          privateNotes: mergeArchivistSection('', '<p>Lore</p>'),
+        },
+      ],
+      [{ publicNotes: '<p>Ferry.</p>' }],
+      [],
+      [],
+      [],
+    ]
+  );
+});
+
+test('PF2e PC projection targets appearance', async () => {
+  const actor = pc(
+    { appearance: '', backstory: 'Mine.' },
+    { publicNotes: '<p>Old notes.</p>' }
+  );
+  const path = 'system.details.biography.appearance';
   assert.equal(Utils.getActorDescriptionWritePath(actor), path);
   assert.deepEqual(await SlotResolver.pickDescriptionSlot(actor), {
     kind: 'field',

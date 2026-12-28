@@ -87,7 +87,7 @@ export class ArchivistApiService {
 
   /**
    * Normalize payload text fields to Markdown and optionally strip leading image.
-   * - Converts known text fields that can contain rich text (description, summary)
+   * - Converts known text fields that can contain rich text (description, backstory, summary)
    * - Optionally removes leading image for faction/location descriptions
    * @param {object} payload
    * @param {{ stripImageFromDescription?: boolean }} opts
@@ -103,6 +103,9 @@ export class ArchivistApiService {
       if (opts.stripImageFromDescription) {
         p.description = this._stripLeadingImage(p.description);
       }
+    }
+    if ('backstory' in p) {
+      p.backstory = this._sanitizeText(p.backstory, text);
     }
     if ('summary' in p) {
       p.summary = this._sanitizeText(p.summary, text);
@@ -460,6 +463,19 @@ export class ArchivistApiService {
 
       // Check for description length validation error (422)
       if (response.status === 422) {
+        // Schema limits are reported per field, as a list.
+        const tooLongField = Array.isArray(detail)
+          ? detail.find((e) => e?.type === 'string_too_long')?.loc?.at(-1)
+          : null;
+        if (tooLongField === 'backstory') {
+          const error = new Error(
+            `Backstory exceeds maximum length (20,000 characters)`
+          );
+          error.status = 422;
+          error.isBackstoryTooLong = true;
+          error.detail = errorData;
+          throw error;
+        }
         const detailStr = String(detail).toLowerCase();
         const isDescriptionTooLong =
           detailStr.includes('description') &&
@@ -719,6 +735,7 @@ export class ArchivistApiService {
         message: error.message || 'Failed to create character',
         retryable: isRateLimited || isNetworkError,
         isDescriptionTooLong,
+        isBackstoryTooLong: error.isBackstoryTooLong === true,
         entityName,
         entityType: 'Character',
       };
@@ -761,6 +778,7 @@ export class ArchivistApiService {
         success: false,
         message: error.message || 'Failed to update character',
         isDescriptionTooLong,
+        isBackstoryTooLong: error.isBackstoryTooLong === true,
         entityName,
         entityType: 'Character',
       };

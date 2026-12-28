@@ -1,17 +1,21 @@
 // Merge helper: inject Archivist content into an existing field non-destructively
 
-const WRAP_START = '<section class="archivist-desc" data-archivist="true">';
 const WRAP_END = '</section>';
+// `true` marks the description: it predates blocks that hold another field.
+const FIELD_MARKERS = { description: 'true', backstory: 'backstory' };
 const TEXT_WRAP_START = '[Archivist]';
 const TEXT_WRAP_END = '[/Archivist]';
 
 const TEXT_BLOCK_RE = /\[Archivist\]\r?\n?([\s\S]*?)\r?\n?\[\/Archivist\]/;
 
 function findHtmlArchivistBlock(html) {
-  const opening = /<section\b[^>]*\bdata-archivist=["']true["'][^>]*>/i.exec(
-    html
-  );
+  const opening =
+    /<section\b[^>]*\bdata-archivist=["'](true|backstory)["'][^>]*>/i.exec(
+      html
+    );
   if (!opening) return null;
+  const field =
+    opening[1].toLowerCase() === 'backstory' ? 'backstory' : 'description';
 
   const start = opening.index;
   const innerStart = start + opening[0].length;
@@ -22,6 +26,7 @@ function findHtmlArchivistBlock(html) {
     depth += tag[0][1] === '/' ? -1 : 1;
     if (depth === 0) {
       return {
+        field,
         start,
         innerStart,
         innerEnd: tag.index,
@@ -85,22 +90,33 @@ export function removeArchivistSection(value, html = true) {
 }
 
 /**
+ * Which Archivist field the block in an HTML field holds.
+ * @param {unknown} value - the field's current value
+ * @returns {'description'|'backstory'|null} null when there is no block
+ */
+export function archivistSectionField(value) {
+  return findHtmlArchivistBlock(String(value ?? ''))?.field ?? null;
+}
+
+/**
  * Create a wrapped block containing Archivist HTML content.
  * @param {string} html
+ * @param {'description'|'backstory'} [field] - the Archivist field it holds
  */
-export function toArchivistBlock(html) {
+export function toArchivistBlock(html, field = 'description') {
   const safe = String(html ?? '');
-  return `${WRAP_START}${safe}${WRAP_END}`;
+  return `<section class="archivist-desc" data-archivist="${FIELD_MARKERS[field]}">${safe}${WRAP_END}`;
 }
 
 /**
  * Replace existing Archivist block or append one at the end.
  * @param {string} existingHtml
  * @param {string} archivistHtml
+ * @param {'description'|'backstory'} [field] - the Archivist field it holds
  */
-export function mergeArchivistSection(existingHtml, archivistHtml) {
+export function mergeArchivistSection(existingHtml, archivistHtml, field) {
   const current = String(existingHtml ?? '');
-  const block = toArchivistBlock(archivistHtml);
+  const block = toArchivistBlock(archivistHtml, field);
   if (!current) return block;
   const bounds = findHtmlArchivistBlock(current);
   if (bounds)

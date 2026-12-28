@@ -405,6 +405,25 @@ Hooks.once('ready', async function () {
     console.warn('[Archivist Sync] Link index build failed', e);
   }
 
+  // One GM moves descriptions that earlier versions put in another field.
+  if (game.user?.isGM && game.users?.activeGM?.id === game.user.id) {
+    try {
+      const { migrateLegacyDescriptions } = await import(
+        './modules/projection/slot-resolver.js'
+      );
+      const moved = await migrateLegacyDescriptions(game.actors);
+      if (moved.length) {
+        console.log('[Archivist Sync] Moved Archivist descriptions on', moved);
+        ui.notifications?.info?.(
+          `Archivist Sync moved the Archivist description on ${moved.length} Actor(s): to Appearance on PCs and to private notes on NPCs. Nothing was sent to Archivist.`,
+          { permanent: true }
+        );
+      }
+    } catch (e) {
+      console.warn('[Archivist Sync] Description migration failed', e);
+    }
+  }
+
   // Install Real-Time Sync listeners (CRUD) if enabled and world is selected
   try {
     if (

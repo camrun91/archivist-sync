@@ -1,12 +1,16 @@
 import { CONFIG } from './config.js';
-import { removeArchivistSection } from './projection/merge.js';
+import {
+  archivistSectionField,
+  removeArchivistSection,
+} from './projection/merge.js';
 
 const RESTRICTED_DESCRIPTION_PATH =
   /(^|\.)(description\.gm|identification\.unidentified|privateNotes)(\.|$)/i;
 
+// Every PC biography field that belongs in the Archivist description. Archivist
+// has a separate backstory field, so the backstory is not one of them.
 const PF2E_PC_BIOGRAPHY_FIELDS = [
   { key: 'appearance', label: 'Appearance', visibilityGroup: 'appearance' },
-  { key: 'backstory', label: 'Backstory', visibilityGroup: 'backstory' },
   { key: 'beliefs', label: 'Beliefs', visibilityGroup: 'personality' },
   { key: 'edicts', label: 'Edicts', visibilityGroup: 'personality' },
   { key: 'anathema', label: 'Anathema', visibilityGroup: 'personality' },
@@ -15,6 +19,8 @@ const PF2E_PC_BIOGRAPHY_FIELDS = [
   { key: 'organizations', label: 'Organizations', visibilityGroup: 'campaign' },
   { key: 'campaignNotes', label: 'Campaign Notes', visibilityGroup: 'campaign' },
 ];
+
+const PF2E_PC_BACKSTORY_PATH = 'system.details.biography.backstory';
 
 const PF2E_NPC_PUBLIC_DESCRIPTION_PATHS = [
   'system.details.blurb',
@@ -157,6 +163,52 @@ export class Utils {
   }
 
   /**
+   * The field that holds an Actor's Archivist backstory.
+   * @param {Actor} actor
+   * @returns {string|null} null when the system keeps no separate backstory
+   */
+  static getActorBackstoryPath(actor) {
+    const isPC = String(actor?.type || '').toLowerCase() === 'character';
+    return this.isPf2eFamily() && isPC ? PF2E_PC_BACKSTORY_PATH : null;
+  }
+
+  /**
+   * The field where an earlier version left the Archivist description: public
+   * notes on an NPC (up to 2.2.1), the backstory on a PC (up to 2.3.0-beta.36).
+   * @param {Actor} actor
+   * @returns {string|null} null when that field holds no such block
+   */
+  static getLegacyDescriptionPath(actor) {
+    if (!this.isPf2eFamily()) return null;
+    const isNPC = String(actor?.type || '').toLowerCase() === 'npc';
+    const path = isNPC
+      ? 'system.details.publicNotes'
+      : this.getActorBackstoryPath(actor);
+    if (!path) return null;
+    const value = this.pickFirstProperty(actor, [path]);
+    return archivistSectionField(value) === 'description' ? path : null;
+  }
+
+  /**
+   * Read an Actor's backstory as Markdown for Archivist.
+   * @param {Actor} actor
+   * @returns {string|null} null when the Actor has no backstory field or its
+   *   player hides it, which is not the same as an empty backstory
+   */
+  static readActorBackstory(actor) {
+    const path = this.getActorBackstoryPath(actor);
+    if (!path) return null;
+    if (actor?.system?.details?.biography?.visibility?.backstory === false)
+      return null;
+    const value = this.pickFirstProperty(actor, [path]);
+    return this.toMarkdownIfHtml(
+      this.getLegacyDescriptionPath(actor)
+        ? removeArchivistSection(value)
+        : value
+    );
+  }
+
+  /**
    * Compute the preferred READ paths for an Actor description based on system and actor type.
    * @param {Actor} actor
    * @returns {string[]}
@@ -248,7 +300,7 @@ export class Utils {
 
     if (this.isPf2eFamily()) {
       if (actorType === 'character')
-        return 'system.details.biography.backstory';
+        return 'system.details.biography.appearance';
       if (PF2E_DESCRIPTION_TYPES.has(actorType))
         return 'system.details.description';
       return 'system.details.privateNotes';
@@ -2148,6 +2200,7 @@ export class Utils {
     const isPC = actor.type === 'character';
     const sysId = this.getSystemId();
     const description = this.readActorDescription(actor);
+    const backstory = this.readActorBackstory(actor);
     try {
       console.log('[Utils.toApiCharacterPayload] Built description for actor', {
         system: sysId,
@@ -2157,11 +2210,12 @@ export class Utils {
         descriptionLength: String(description || '').length,
       });
     } catch (_) {}
-    // readActorDescription already converted it to Markdown.
+    // Both readers already converted their text to Markdown.
     return this.markMarkdownPayload({
       character_name: actor.name,
       player_name: this.resolveActorPlayerName(actor),
       description,
+      ...(backstory ? { backstory } : {}),
       type: isPC ? 'PC' : 'NPC',
       campaign_id: worldId,
     });

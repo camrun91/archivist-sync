@@ -15,19 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do not trigger a write back, and neither do edits to the notes around an
   Archivist block. When several GMs are connected, only the active GM's client
   sends the edit.
+- Pathfinder 2e and Starfinder 2e PCs now sync their Backstory with the separate
+  Backstory field in Archivist, in World Setup, in imports, and in live edits.
+  Earlier betas sent it as part of the description.
 
 ### Changed
-- Pathfinder 2e and Starfinder 2e PC exports combine visible biography fields into
-  one description. NPC exports include both the blurb and public notes.
+- Pathfinder 2e and Starfinder 2e PC exports combine the other visible biography
+  fields into one description. NPC exports include both the blurb and public notes.
+- Incoming Archivist descriptions go to the Appearance section of Pathfinder 2e
+  and Starfinder 2e PCs instead of Backstory. These systems show Appearance to
+  other players by default and hide Backstory, so check a PC's Appearance if its
+  Archivist description holds something the party should not see.
+- When a GM first loads a world after this update, descriptions that earlier
+  versions put in a PC's Backstory move to Appearance, and those in an NPC's public
+  notes move to private notes. Your own text around them stays where it is, and
+  nothing is sent to Archivist.
 - Hidden PC biography sections no longer export. These systems hide every section
   except Appearance by default, so a PC's backstory exports only after you make it
   visible on the character sheet.
 - Incoming Archivist descriptions go to Pathfinder 2e and Starfinder 2e NPC private
-  notes by default. The next projection removes the Archivist block that 2.2.1
-  left in an NPC's public notes and keeps the GM's own text around it. Until
-  then, exports leave that block out, and live edits to the NPC's public fields
-  send nothing, even if you delete the block yourself, so they cannot replace the
-  Archivist description.
+  notes by default.
 - Secret blocks that are not revealed to players are left out when Actor, Item,
   and journal text is prepared for Archivist, including Markdown journal pages.
 

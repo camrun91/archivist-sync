@@ -1325,12 +1325,14 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           const description =
             Utils.readActorDescription(doc) ||
             (Utils.isPf2eFamily() ? '' : gatherDescription());
+          const backstory = Utils.readActorBackstory(doc);
           const playerName =
             kind === 'PC' ? Utils.resolveActorPlayerName(doc) : '';
           // Already Markdown: the API layer must not parse it as HTML again.
           return Utils.markMarkdownPayload({
             character_name: String(doc?.name || ''),
             ...(description ? { description } : {}),
+            ...(backstory ? { backstory } : {}),
             ...(image ? { image } : {}),
             ...(playerName ? { player_name: playerName } : {}),
           });
@@ -1639,6 +1641,15 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           this.syncStatus.logs.push(
             `❌ Failed ${job.kind} '${doc.name}': Description too long (max 10,000 characters)`
           );
+          this.syncStatus.processed++;
+          await this.render();
+          continue;
+        }
+
+        if (!res.success && res.isBackstoryTooLong) {
+          const message = `Failed ${job.kind} '${doc.name}': Backstory too long (max 20,000 characters)`;
+          ui.notifications?.error?.(message, { permanent: true });
+          this.syncStatus.logs.push(`❌ ${message}`);
           this.syncStatus.processed++;
           await this.render();
           continue;
@@ -1987,16 +1998,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 (x) => String(x.id) === String(archId)
               );
               if (!actor || !c) continue;
-              if (c.description) {
-                const html = Utils.markdownToStoredHtml(
-                  String(c.description || '')
-                );
-                await SlotResolver.projectDescription(
-                  actor,
-                  html,
-                  String(c.description)
-                );
-              }
+              await SlotResolver.projectCharacter(actor, c);
               // Do NOT overwrite img for existing actors - users may already have artwork
               // const imageUrl = typeof c.image === 'string' && c.image.trim().length ? c.image.trim() : '';
               // if (imageUrl) {
@@ -2095,19 +2097,10 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             // If projection is enabled, apply Archivist description to the existing Actor
             if (projectionEnabled) {
               try {
-                if (c.description) {
-                  const { SlotResolver } = await import(
-                    '../modules/projection/slot-resolver.js'
-                  );
-                  const html = Utils.markdownToStoredHtml(
-                    String(c.description || '')
-                  );
-                  await SlotResolver.projectDescription(
-                    actor,
-                    html,
-                    String(c.description)
-                  );
-                }
+                const { SlotResolver } = await import(
+                  '../modules/projection/slot-resolver.js'
+                );
+                await SlotResolver.projectCharacter(actor, c);
               } catch (_) {}
               // Do NOT overwrite img for existing actors - users may already have artwork
               // try {
@@ -2215,21 +2208,14 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           console.warn('Failed to create Character journal entry', e);
         }
 
-        // Project description into Actor if enabled
+        // Project description and backstory into Actor if enabled
         try {
           const enabled = !!settingsManager.getProjectDescriptionsEnabled?.();
-          if (enabled && actor && c.description) {
+          if (enabled && actor) {
             const { SlotResolver } = await import(
               '../modules/projection/slot-resolver.js'
             );
-            const html = Utils.markdownToStoredHtml(
-              String(c.description || '')
-            );
-            await SlotResolver.projectDescription(
-              actor,
-              html,
-              String(c.description)
-            );
+            await SlotResolver.projectCharacter(actor, c);
           }
         } catch (_) {}
       };
