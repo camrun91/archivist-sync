@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In PF2e and SF2e, party, hazard, loot, and vehicle Actors now use
   `system.details.description` for their description. Actor reads no longer
   check the nonexistent `system.details.notes.description` field.
-- Outbound sync excludes GM descriptions, NPC private notes, hidden PC biography fields, and unidentified Item descriptions
+- Outbound sync excludes GM descriptions, NPC private notes, hidden PC biography
+  fields, and unidentified Item descriptions
   (`description.gm`, `identification.unidentified`).
 - Markdown-to-HTML storage sanitization uses `foundry.utils.cleanHTML` (v14 API)
   instead of the removed `TextEditor.cleanHTML` helper.
