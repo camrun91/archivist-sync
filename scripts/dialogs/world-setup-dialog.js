@@ -8,6 +8,7 @@ import {
   fillEmptyDescription,
   recordSheetDescription,
 } from '../modules/character-description.js';
+import { createCharacterWithOptionalBackstory } from '../modules/create-character.js';
 
 /**
  * World Setup Dialog - Step-by-step initialization process for new Foundry worlds
@@ -1616,18 +1617,26 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
 
         // Create in Archivist
         let res = { success: false, data: null };
-        let character = null;
         if (job.kind === 'PC' || job.kind === 'NPC' || job.kind === 'CREATURE') {
-          character = {
+          const payload = {
             ...getMappedFields(job.kind, doc),
             type: job.kind === 'CREATURE' ? 'Creature' : job.kind,
             campaign_id: campaignId,
           };
           console.debug(`Archivist Sync | Creating ${job.kind} character:`, {
-            name: character.character_name,
+            name: payload.character_name,
             campaignId,
           });
-          res = await archivistApi.createCharacter(apiKey, character);
+          res = await createCharacterWithOptionalBackstory(
+            archivistApi,
+            apiKey,
+            payload
+          );
+          if (res.success && res.sent !== payload) {
+            const message = `The backstory of '${doc.name}' was left out, because it is too long (max 20,000 characters). The rest was sent to Archivist. Shorten the Backstory to sync it.`;
+            ui.notifications?.warn?.(message, { permanent: true });
+            this.syncStatus.logs.push(`⚠️ ${message}`);
+          }
         } else if (job.kind === 'Item') {
           const payload = {
             ...getMappedFields('Item', doc),
@@ -1673,20 +1682,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           continue;
         }
 
-        if (!res.success && res.isBackstoryTooLong) {
-          const message = `Failed ${job.kind} '${doc.name}': Backstory too long (max 20,000 characters)`;
-          ui.notifications?.error?.(message, { permanent: true });
-          this.syncStatus.logs.push(`❌ ${message}`);
-          this.syncStatus.processed++;
-          await this.render();
-          continue;
-        }
-
         const newId = res?.data?.id;
         if (res.success && newId) {
           await setArchivistFlag(job.kind, doc, newId);
-          if (character?.backstory)
-            await recordBaseline(doc, newId, character.backstory);
+          if (res.sent?.backstory)
+            await recordBaseline(doc, newId, res.sent.backstory);
           this.syncStatus.logs.push(
             `Created ${job.kind} '${doc.name}' in Archivist → ${newId}`
           );
@@ -1722,7 +1722,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 worldId: campaignId,
                 folderId: targetFolderId || null,
               });
-              await recordSheetDescription(journal, character.description);
+              await recordSheetDescription(journal, res.sent.description);
 
               if (journal && doc?.id) {
                 const flags =

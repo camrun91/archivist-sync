@@ -92,7 +92,7 @@ const BACKSTORY_CONFLICTS = {
   unchecked:
     "Archivist's current version could not be checked. Your next edit tries again.",
   changed:
-    "Archivist has a different one. Copy your edit, replace this Actor's Backstory with the one from Archivist, then make the edit again.",
+    "Archivist has a different one. Copy your edit and save the Archivist backstory in this Actor's Backstory. Wait a few seconds, then make the edit again.",
 };
 
 const isRealtimeActive = (settingsManager) =>

@@ -103,13 +103,20 @@ Real-time sync is **enabled by default** and can be turned off under Module Sett
     other than the Backstory, or an NPC's blurb and public notes.
   - World Setup does the same when you link an Actor to an existing character.
   - An edit to the text of an Archivist character sheet updates the description
-    only if Archivist still has the text that you started from, or has none.
+    only if Archivist still has the text that Foundry last knew of, or has none.
     Otherwise the edit stays in Foundry and a warning tells you. Clearing the
     sheet does not clear the description.
 - Pathfinder 2e and Starfinder 2e Actors:
   - A PC's Backstory syncs with the separate Backstory field in Archivist. Edits
     sync after a one-second pause. Clearing a visible Backstory clears it in
     Archivist.
+  - An edit replaces the backstory in Archivist only if Archivist still has the
+    text that Foundry last knew of, or has none. Otherwise the edit stays in
+    Foundry and a warning tells you. To continue, copy your edit and save the
+    Archivist backstory in the PC's Backstory. Wait a few seconds, then make your
+    edit again.
+  - Archivist accepts up to 20,000 characters. World Setup creates a PC with a
+    longer Backstory without it, and warns you.
   - These systems hide the Backstory by default, and a hidden Backstory does not
     sync. To sync it, select its eye icon on the Biography tab of the character
     sheet, then edit it. Changing visibility does not sync by itself.
@@ -275,6 +282,7 @@ archivist-sync/
 │   │   ├── config.js                        # Constants and setting keys
 │   │   ├── settings-manager.js              # Registers settings and availability checks
 │   │   ├── journal-manager.js               # Journal entry creation and updates
+│   │   ├── archivist-text.js                # Decides whether an edit may replace text in Archivist
 │   │   ├── utils.js                         # Utility functions (HTML/Markdown conversion, etc.)
 │   │   ├── links/
 │   │   │   ├── helpers.js                   # Sheet link helpers (flags + bidirectional updates)

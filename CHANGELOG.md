@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Live edits sync after a one-second pause, and only while the player's Backstory
   is visible. When several GMs are connected, only the active GM's client sends
   the edit. Earlier betas sent the Backstory as part of the description.
+- A Backstory edit never replaces a backstory in Archivist that Foundry has not
+  seen. Before each send, the module checks Archivist. If the backstory there is
+  different from the one that Foundry last knew of, the edit stays in Foundry and
+  a warning tells you how to continue.
 
 ### Changed
 - Edits to a Foundry Actor no longer change an existing description in Archivist,
@@ -22,9 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Archivist's AI wrote. If the Archivist description is empty, an edit to the
   Actor's description fills it in, and so does linking the Actor in World Setup.
 - Saving an Archivist character sheet sends the description only if you changed it
-  and Archivist still has the text that you started from, or has none. Otherwise
-  the edit stays in Foundry and a warning tells you. Clearing the sheet no longer
-  clears the description in Archivist.
+  and Archivist still has the text that Foundry last knew of, or has none.
+  Otherwise the edit stays in Foundry and a warning tells you. Clearing the sheet
+  no longer clears the description in Archivist.
 - Archivist descriptions are no longer written to Pathfinder 2e and Starfinder 2e
   PCs. The full description stays on the Archivist sheet, and the PC's Appearance
   is never changed. A description that an earlier version put in a PC's Backstory
@@ -44,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and journal text is prepared for Archivist, including Markdown journal pages.
 
 ### Fixed
+- After a character sheet save fails, or when two saves overlap, the next save no
+  longer warns that the description changed in Archivist when it did not.
+- World Setup no longer skips a character whose Backstory is over 20,000
+  characters. It creates the character without the Backstory and warns you.
 - Importing a description that the Actor already has no longer shows it twice.
 - Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the
   same fields as Pathfinder 2e.
