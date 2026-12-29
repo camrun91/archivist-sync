@@ -312,8 +312,6 @@ test('exports drop unrevealed secrets and keep public and revealed text', () => 
   }
 
   const secret = '<section class="secret">Spy.</section>';
-  // Saving a Markdown page in Foundry must not delete the GM's secret.
-  assert.equal(Utils.toMarkdownIfHtml(secret, { keepSecrets: true }), 'Spy.');
   assert.equal(
     Utils.readActorDescription(
       pc({

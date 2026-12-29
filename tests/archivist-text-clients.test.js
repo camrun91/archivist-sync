@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { backstoryPath, setupPc, setupSheet } from './foundry-clients.js';
+import {
+  backstoryPath,
+  moduleId,
+  setupPc,
+  setupSheet,
+} from './foundry-clients.js';
 
 const image = '![new map](https://example.test/new-map.png)';
 const secret =
@@ -49,14 +54,76 @@ for (const [field, setup] of DOCUMENTS) {
     });
   }
 
+  test(`${field}: a link that was added in Archivist is never lost`, async (t) => {
+    const remote = '[Two](https://example.test)';
+    const doc = await setup(t, 'Two', { remote });
+    await doc.edit('Three');
+    assertHeldBack(doc, field, remote);
+  });
+
   test(`${field}: other notation for the same text is no conflict`, async (t) => {
-    const remote = '# Two\n\n**bold** and [a link](https://example.test)';
-    const { archivist, edit } = await setup(t, 'Two bold and a link', {
+    const remote = '# Two\n\n**bold** and *more*';
+    const { archivist, edit } = await setup(t, 'Two bold and more', {
       remote,
     });
     await edit('Three');
     assert.deepEqual(archivist.received, ['Three']);
     assert.deepEqual(archivist.warnings, []);
+  });
+
+  test(`${field}: only a sync's own notation and line endings are known`, async (t) => {
+    const doc = await setup(t, 'One', { remote: 'One' });
+    const { archivist, edit } = doc;
+    await edit('Two\nlines');
+    archivist.remote[field] = 'Two\r\nlines\n';
+    await edit('Two');
+    assert.deepEqual(archivist.received.splice(0), ['Two\nlines', 'Two']);
+    archivist.remote[field] = '**Two**';
+    await edit('Three');
+    assertHeldBack(doc, field, '**Two**');
+  });
+
+  test(`${field}: what Archivist makes of a text is known`, async (t) => {
+    for (const [name, answer] of [
+      ['in its answer', () => Response.json({ [field]: 'Two, corrected' })],
+      ['without the text in its answer', () => Response.json({})],
+    ]) {
+      await t.test(name, async (t) => {
+        const { archivist, edit } = await setup(t, 'One', { remote: 'One' });
+        archivist.once('onPatch', async (store) => {
+          store();
+          const response = answer();
+          Object.assign(archivist.remote, await response.clone().json());
+          return response;
+        });
+        await edit('Two');
+        await edit('Three');
+        assert.deepEqual(archivist.received, ['Two', 'Three']);
+        assert.deepEqual(archivist.warnings, []);
+      });
+    }
+  });
+
+  test(`${field}: using Archivist's Markdown ends a conflict`, async (t) => {
+    const remote = `Two\n\n${image}`;
+    const { archivist, edit } = await setup(t, 'One', { remote });
+    await edit('Three');
+    assert.equal(archivist.warnings.length, 1);
+    await edit(remote);
+    assert.deepEqual(archivist.received, []);
+    await edit('Four');
+    assert.deepEqual(archivist.received, ['Four']);
+    assert.equal(archivist.warnings.length, 1);
+  });
+
+  test(`${field}: a sync writes to the document once`, async (t) => {
+    const { clients, edit } = await setup(t, 'One', { remote: 'One' });
+    await edit('Two');
+    const { mock } = t.mock.method(clients[0].doc, 'update');
+    await edit('Three');
+    assert.equal(mock.callCount(), 1);
+    // The sheets that are open must not lose what the user types.
+    assert.equal(mock.calls[0].arguments[1].render, false);
   });
 
   test(`${field}: a failed first check is no conflict after a reload`, async (t) => {
@@ -121,6 +188,25 @@ for (const [field, setup] of DOCUMENTS) {
     assert.deepEqual(archivist.warnings, []);
   });
 
+  test(`${field}: an edit of text that was imported during a slow PATCH is no conflict`, async (t) => {
+    const { archivist, type, edit, project } = await setup(t, 'One', {
+      remote: 'One',
+    });
+    archivist.once('onPatch', async (store) => {
+      store();
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      return 200;
+    });
+    await type('Two');
+    await archivist.settle(3);
+    assert.deepEqual(archivist.received, ['Two']);
+    archivist.remote[field] = 'Newer lore';
+    await project();
+    await edit('Newest lore');
+    assert.deepEqual(archivist.received, ['Two', 'Newest lore']);
+    assert.deepEqual(archivist.warnings, []);
+  });
+
   test(`${field}: a GM that takes over does not trust what it saw first`, async (t) => {
     const doc = await setup(t, 'One', { remote: 'One', gms: 2 });
     const { archivist, edit, state } = doc;
@@ -144,6 +230,24 @@ test('backstory: clearing it never deletes an addition in Archivist', async (t) 
       assertHeldBack(pc, 'backstory', `Two\n\n${added}`);
     });
   }
+});
+
+test('backstory: a text that shows nothing is not an empty text', async (t) => {
+  const pc = await setupPc(t, { backstory: 'Two', remote: '>' });
+  await pc.edit('');
+  assertHeldBack(pc, 'backstory', '>');
+});
+
+test('backstory: the address of a reference link is never lost', async (t) => {
+  // Some modules add this renderer, which hides the line with the address.
+  globalThis.MarkdownIt = class {
+    render = () => '<p><a href="https://example.test">Two</a></p>';
+  };
+  t.after(() => delete globalThis.MarkdownIt);
+  const remote = '[Two][1]\n\n[1]: https://example.test';
+  const pc = await setupPc(t, { backstory: 'Two', remote });
+  await pc.edit('Three');
+  assertHeldBack(pc, 'backstory', remote);
 });
 
 test('backstory: clearing it does not make an image in Archivist known', async (t) => {
@@ -183,6 +287,125 @@ test('backstory: a relinked Actor starts from its text at that time', async (t) 
       assert.equal(archivist.warnings.length, warnings);
     });
   }
+});
+
+test('backstory: only the text at the time of a link counts', async (t) => {
+  const others = { 'character-2': { backstory: 'One', description: 'Lore' } };
+  for (const [name, relink] of [
+    [
+      'linked again after an edit',
+      async ({ type, link }) => {
+        await link(null);
+        await type('Mine');
+        await link('character-1');
+      },
+    ],
+    [
+      'edited while sync was off, then linked again',
+      async ({ edit, link, state }) => {
+        state.enabled = false;
+        await edit('Mine');
+        await link(null);
+        await link('character-1');
+        state.enabled = true;
+      },
+    ],
+    [
+      'edited and linked in one update',
+      ({ update }) =>
+        update(0, {
+          [backstoryPath]: 'Mine',
+          [`flags.${moduleId}.archivistId`]: 'character-2',
+        }),
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const pc = await setupPc(t, { backstory: 'One', remote: 'One', others });
+      await relink(pc);
+      await pc.edit('Edited');
+      assert.deepEqual(pc.archivist.received, []);
+      assert.notEqual(pc.archivist.warnings.length, 0);
+    });
+  }
+});
+
+test('backstory: nothing is sent if the Actor changes during the check', async (t) => {
+  for (const [name, change] of [
+    ['another GM takes over', ({ state }) => (state.activeGM = 1)],
+    ['another character is linked', ({ link }) => link('character-2')],
+  ]) {
+    await t.test(name, async (t) => {
+      const pc = await setupPc(t, {
+        backstory: 'One',
+        remote: 'One',
+        others: { 'character-2': { backstory: '', description: 'Lore' } },
+        gms: 2,
+      });
+      pc.archivist.once('onGet', async () => {
+        await change(pc);
+        return 200;
+      });
+      await pc.edit('Two');
+      assert.deepEqual(
+        [pc.archivist.received, pc.archivist.warnings],
+        [[], []]
+      );
+    });
+  }
+});
+
+test('backstory: a GM that is no longer active stops restoring a projection', async (t) => {
+  const { archivist, type, project, state } = await setupPc(t, {
+    backstory: 'One',
+    remote: 'One',
+    gms: 2,
+  });
+  archivist.once('onPatch', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    archivist.once('onPatch', () => {
+      state.activeGM = 1;
+      return 429;
+    });
+    return 200;
+  });
+  await type('Two');
+  await archivist.settle(3);
+  archivist.remote.backstory = 'Newer lore';
+  await project();
+  await archivist.settle();
+  assert.deepEqual(archivist.received, ['Two', 'Newer lore']);
+});
+
+test('backstory: a projection during the check is known', async (t) => {
+  const pc = await setupPc(t, { backstory: 'One', remote: 'One' });
+  const { archivist, edit, project } = pc;
+  archivist.once('onGet', async () => {
+    archivist.remote.backstory = '**Two**';
+    await project();
+    return 200;
+  });
+  await edit('Two');
+  await edit('Three');
+  assert.deepEqual(archivist.received, ['Three']);
+  assert.deepEqual(archivist.warnings, []);
+});
+
+test('backstory: a failed check of a text that was hidden is no conflict later', async (t) => {
+  const { archivist, edit, update } = await setupPc(t, {
+    backstory: 'One',
+    isVisible: false,
+    remote: '**Two**',
+  });
+  archivist.once('onGet', 500);
+  await update(0, {
+    'system.details.biography.visibility.backstory': true,
+    [backstoryPath]: 'Two',
+  });
+  await archivist.settle();
+  assert.match(archivist.warnings.splice(0).join(), /could not be checked/);
+  await edit('Three');
+  assert.deepEqual(archivist.received, ['Three']);
+  assert.deepEqual(archivist.warnings, []);
 });
 
 test('backstory: an image is still shown if the Actor has the rest of the text', async (t) => {
@@ -250,7 +473,7 @@ test("description: another GM's import is not sent back to Archivist", async (t)
     await t.test(added, async (t) => {
       const { archivist, project } = await setupSheet(t, {
         text: 'v0',
-        remote: `v0\n\n${added}`,
+        remote: `Newer lore\n\n${added}`,
         gms: 2,
       });
       await project(1);
@@ -271,6 +494,89 @@ test('description: an edit made while sync was off is no conflict', async (t) =>
   await edit('v2');
   assert.deepEqual(archivist.received, ['v2']);
   assert.deepEqual(archivist.warnings, []);
+});
+
+test('description: a save without an edit never replaces a known text', async (t) => {
+  const { archivist, edit, state, openEditor } = await setupSheet(t, {
+    text: 'v0',
+    remote: 'v0',
+  });
+  state.enabled = false;
+  await edit('v1');
+  state.enabled = true;
+  const editor = await openEditor();
+  await editor.save('v1');
+  assert.deepEqual([archivist.received, archivist.warnings], [[], []]);
+  assert.deepEqual(archivist.names, ['Elowen']);
+});
+
+test('description: the name is sent with an edit in the sheet', async (t) => {
+  const { archivist, openEditor } = await setupSheet(t, {
+    text: 'v0',
+    remote: 'v0',
+    gms: 2,
+  });
+  const editor = await openEditor(1);
+  await editor.save('v1');
+  assert.deepEqual(archivist.received, ['v1']);
+  assert.deepEqual(archivist.names, ['Elowen']);
+});
+
+test('description: a sheet that is linked to another character starts again', async (t) => {
+  const sheet = await setupSheet(t, {
+    text: 'One',
+    remote: 'One',
+    others: { 'character-2': { description: 'One' } },
+  });
+  sheet.state.enabled = false;
+  await sheet.edit('Two');
+  sheet.link('character-2');
+  sheet.state.enabled = true;
+  await sheet.edit('Three');
+  assert.deepEqual(sheet.archivist.received, []);
+  assert.equal(sheet.archivist.warnings.length, 1);
+});
+
+test('description: HTML in the text of a Markdown sheet is no conflict', async (t) => {
+  const text = 'The <u>old</u> lore';
+  const { archivist, edit } = await setupSheet(t, {
+    text,
+    format: 2,
+    remote: text,
+  });
+  await edit('New lore');
+  assert.deepEqual(archivist.received, ['New lore']);
+  assert.deepEqual(archivist.warnings, []);
+});
+
+test('description: blank lines that Archivist never gets are no conflict', async (t) => {
+  for (const [name, answer] of [
+    ['a failure', () => 500],
+    ['an answer without the text', () => Response.json({})],
+    [
+      'no answer, and no check after it',
+      (archivist) => {
+        archivist.once('onGet', 500);
+        throw new TypeError('Failed to fetch');
+      },
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const { archivist, edit } = await setupSheet(t, {
+        text: 'v0',
+        format: 2,
+        remote: 'v0',
+      });
+      archivist.once('onPatch', (store) => {
+        store();
+        return answer(archivist);
+      });
+      await edit('v1\n\n\n\nMore');
+      await edit('v2');
+      assert.deepEqual(archivist.received, ['v1\n\nMore', 'v2']);
+      assert.doesNotMatch(archivist.warnings.join(), /has changed/);
+    });
+  }
 });
 
 test('description: saving a Markdown sheet without an edit is no edit', async (t) => {

@@ -3,10 +3,10 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { Utils } from '../modules/utils.js';
 import { AdapterRegistry } from '../modules/projection/adapter-registry.js';
-import { recordBaseline } from '../modules/archivist-text.js';
+import { recordKnownText } from '../modules/archivist-text.js';
 import {
   fillEmptyDescription,
-  recordSheetDescription,
+  sheetTextFlags,
 } from '../modules/character-description.js';
 import { createCharacterWithOptionalBackstory } from '../modules/create-character.js';
 
@@ -1579,10 +1579,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                   archivistId: job.archivistId,
                   worldId: campaignId,
                   folderId: targetFolderId || null,
+                  // Without a fill, Archivist has text that this sheet lacks.
+                  pageFlags: filled?.success
+                    ? sheetTextFlags(sheetType, job.archivistId, html)
+                    : undefined,
                 });
-                // Without a fill, Archivist has text that this sheet lacks.
-                if (filled?.success)
-                  await recordSheetDescription(journal, html);
                 if (journal && doc?.id) {
                   const flags =
                     journal.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
@@ -1686,7 +1687,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         if (res.success && newId) {
           await setArchivistFlag(job.kind, doc, newId);
           if (res.sent?.backstory)
-            await recordBaseline(doc, newId, res.sent.backstory);
+            await recordKnownText(doc, newId, res.sent.backstory);
           this.syncStatus.logs.push(
             `Created ${job.kind} '${doc.name}' in Archivist → ${newId}`
           );
@@ -1721,8 +1722,12 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 archivistId: newId,
                 worldId: campaignId,
                 folderId: targetFolderId || null,
+                pageFlags: sheetTextFlags(
+                  sheetType,
+                  newId,
+                  res.sent.description
+                ),
               });
-              await recordSheetDescription(journal, res.sent.description);
 
               if (journal && doc?.id) {
                 const flags =
@@ -2214,16 +2219,17 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             descriptionPreview: html.substring(0, 100),
           });
 
+          const sheetType = archivistType === 'CREATURE' ? 'creature' : archivistType === 'NPC' ? 'npc' : 'pc';
           const journal = await Utils.createCustomJournalForImport({
             name,
             html,
             imageUrl,
-            sheetType: archivistType === 'CREATURE' ? 'creature' : archivistType === 'NPC' ? 'npc' : 'pc',
+            sheetType,
             archivistId: c.id,
             worldId: campaignId,
             folderId: targetFolderId || null,
+            pageFlags: sheetTextFlags(sheetType, c.id, c.description),
           });
-          await recordSheetDescription(journal, c.description);
           if (journal) {
             const flags = journal.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
             flags.foundryRefs = flags.foundryRefs || {

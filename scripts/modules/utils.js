@@ -834,14 +834,10 @@ export class Utils {
    * Unrevealed secrets are left out, since the result is usually sent to
    * Archivist.
    * @param {any} value - The value to convert
-   * @param {{ keepSecrets?: boolean }} [opts] keepSecrets: the result is
-   *   saved back to Foundry, where dropping secrets would delete them
    * @returns {string} Plain text
    */
-  static toMarkdownIfHtml(value, { keepSecrets = false } = {}) {
-    const s = keepSecrets
-      ? String(value ?? '')
-      : this.stripUnrevealedSecrets(value);
+  static toMarkdownIfHtml(value) {
+    const s = this.stripUnrevealedSecrets(value);
     if (!s) return '';
     try {
       const br = this._HTML_BREAK;
@@ -2299,8 +2295,9 @@ export class Utils {
    * Works across Foundry versions (v10+ with pages collection).
    * @param {JournalEntry} journal
    * @param {string} content
+   * @param {object} [flags] - module flags to store on the page with the text
    */
-  static async ensureJournalTextPage(journal, content) {
+  static async ensureJournalTextPage(journal, content, flags) {
     // v10+ API: JournalEntryPage documents under journal.pages
     const pagesCollection = journal.pages;
     const safeContent = String(content ?? '');
@@ -2318,31 +2315,17 @@ export class Utils {
         pagesCollection.contents ??
         (Array.isArray(pagesCollection) ? pagesCollection : []);
       const textPage = pages.find((p) => p.type === 'text');
-      if (textPage) {
-        if (isProbablyHtml) {
-          await textPage.update({ text: { content: safeContent, format: 1 } });
-        } else {
-          await textPage.update({ text: { markdown: safeContent, format: 2 } });
-        }
-      } else {
-        if (isProbablyHtml) {
-          await journal.createEmbeddedDocuments('JournalEntryPage', [
-            {
-              name: 'Description',
-              type: 'text',
-              text: { content: safeContent, format: 1 },
-            },
-          ]);
-        } else {
-          await journal.createEmbeddedDocuments('JournalEntryPage', [
-            {
-              name: 'Description',
-              type: 'text',
-              text: { markdown: safeContent, format: 2 },
-            },
-          ]);
-        }
-      }
+      const data = {
+        text: isProbablyHtml
+          ? { content: safeContent, format: 1 }
+          : { markdown: safeContent, format: 2 },
+        ...(flags ? { flags: { [CONFIG.MODULE_ID]: flags } } : {}),
+      };
+      if (textPage) await textPage.update(data);
+      else
+        await journal.createEmbeddedDocuments('JournalEntryPage', [
+          { name: 'Description', type: 'text', ...data },
+        ]);
       return;
     }
     // Fallback (older Foundry versions) — use JournalEntry content
@@ -2802,6 +2785,7 @@ export class Utils {
     worldId,
     folderId,
     sort,
+    pageFlags,
   }) {
     try {
       console.log(`[Archivist Sync] createCustomJournalForImport called:`, {
@@ -2894,7 +2878,7 @@ export class Utils {
             console.warn('[Archivist Sync] Could not restore journal links', e);
           }
         }
-        await this.ensureJournalTextPage(existing, nextHtml);
+        await this.ensureJournalTextPage(existing, nextHtml, pageFlags);
         const priorFlags = existing.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
         await existing.setFlag(CONFIG.MODULE_ID, 'archivist', {
           ...priorFlags,
@@ -2948,7 +2932,7 @@ export class Utils {
         actualFolderName: journal.folder?.name || 'none (root)',
       });
 
-      await this.ensureJournalTextPage(journal, html);
+      await this.ensureJournalTextPage(journal, html, pageFlags);
       // Hub image flag removed
       await journal.setFlag(CONFIG.MODULE_ID, 'archivist', {
         sheetType: normalizedType,

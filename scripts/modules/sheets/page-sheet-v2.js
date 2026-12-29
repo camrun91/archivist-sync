@@ -7,10 +7,7 @@ import {
   setLocationParent,
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
-import {
-  readSheetHtml,
-  saveCharacterDescription,
-} from '../character-description.js';
+import { saveCharacterDescription } from '../character-description.js';
 import {
   journalHtmlToMarkdown,
   journalLinkTokens,
@@ -26,6 +23,18 @@ function resolveFoundryItemRef(ref) {
   } catch (_) {
     return null;
   }
+}
+
+/** Store the editor's HTML on a page, in the page's own format. */
+async function saveEditorHtml(page, html) {
+  const isMarkdown = Number(page?.text?.format ?? 0) === 2;
+  // Markdown would show an unrevealed secret as normal text.
+  if (isMarkdown && Utils.stripUnrevealedSecrets(html) === html)
+    await page.update({
+      'text.markdown': Utils.toMarkdownIfHtml(html),
+      'text.format': 2,
+    });
+  else await page.update({ 'text.content': html, 'text.format': 1 });
 }
 
 const V2 = foundry.applications.api;
@@ -612,16 +621,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
               const value = Array.isArray(editor.value)
                 ? editor.value[0]
                 : editor.value;
-              const fmt = Number(page?.text?.format ?? 0);
-              if (fmt === 2) {
-                const md = Utils.toMarkdownIfHtml(String(value || ''), {
-                  keepSecrets: true,
-                });
-                await page.update({ 'text.markdown': md, 'text.format': 2 });
-              } else {
-                const html = String(value || '');
-                await page.update({ 'text.content': html, 'text.format': 1 });
-              }
+              await saveEditorHtml(page, String(value || ''));
               // keep editor open by default
               this.render(false);
             } catch (e) {
@@ -871,7 +871,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       this._editMode = true;
       this._editingInfo = true;
       // The editor can save the page before the edit is committed.
-      this._htmlBeforeEdit = readSheetHtml(this._getInfoPage());
+      this._textBeforeEdit = Utils.toMarkdownForPage(this._getInfoPage());
       console.log('[Archivist V2 Sheet] Edit mode enabled, calling render...');
       await this.render({ force: true });
       console.log('[Archivist V2 Sheet] Render complete (edit mode ON)');
@@ -985,19 +985,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       }
       if (infoPage && htmlRead) {
         if (sheetType === 'journal') html = journalLinkTokens(html);
-        const fmt = Number(infoPage?.text?.format ?? 0);
         console.log('[Archivist V2 Sheet] Updating page content');
-        if (fmt === 2) {
-          const md = Utils.toMarkdownIfHtml(String(html || ''), {
-            keepSecrets: true,
-          });
-          await infoPage.update({ 'text.markdown': md, 'text.format': 2 });
-        } else {
-          await infoPage.update({
-            'text.content': String(html || ''),
-            'text.format': 1,
-          });
-        }
+        await saveEditorHtml(infoPage, html);
       }
     } catch (e) {
       console.warn(
@@ -1068,8 +1057,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           { archivistApi, apiKey },
           archivistId,
           {
-            before: this._htmlBeforeEdit ?? '',
-            after: Utils.toMarkdownIfHtml(html),
+            before: this._textBeforeEdit ?? '',
+            after: Utils.toMarkdownForPage(infoPage),
             name: nameNow,
             page: infoPage,
             fields: { character_name: nameNow },

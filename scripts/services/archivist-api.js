@@ -773,12 +773,13 @@ export class ArchivistApiService {
    * @param {object} payload
    * @param {{ signal?: AbortSignal, shouldSend?: () => boolean | Promise<boolean> }} [sendOptions]
    *   see `_request`; a stopped update returns `{ success: false, cancelled: true }`
+   * @returns {Promise<object>} the result, with the fields it is for as `sent`
    */
   async updateCharacter(apiKey, characterId, payload, sendOptions = {}) {
     const entityName =
       payload?.character_name || payload?.name || 'Unknown Character';
+    const norm = this._normalizePayload(payload);
     try {
-      const norm = this._normalizePayload(payload);
       const data = await this._request(
         apiKey,
         `/characters/${encodeURIComponent(characterId)}`,
@@ -788,10 +789,15 @@ export class ArchivistApiService {
           ...sendOptions,
         }
       );
-      return { success: true, data };
+      return { success: true, data, sent: norm };
     } catch (error) {
       if (error.isCancelled)
-        return { success: false, cancelled: true, message: error.message };
+        return {
+          success: false,
+          cancelled: true,
+          message: error.message,
+          sent: norm,
+        };
       const isDescriptionTooLong = error.isDescriptionTooLong === true;
       console.error(`${CONFIG.MODULE_TITLE} | Failed to update character:`, {
         error: error.message,
@@ -805,6 +811,7 @@ export class ArchivistApiService {
         isBackstoryTooLong: error.isBackstoryTooLong === true,
         entityName,
         entityType: 'Character',
+        sent: norm,
       };
     }
   }

@@ -1,9 +1,8 @@
 import {
-  checkArchivistText,
-  expectFailedText,
-  expectTextBeforeEdit,
-  expectTexts,
-  recordBaseline,
+  forgetTextBeforeEdit,
+  noteTextBeforeEdit,
+  recordTextBeforeEdit,
+  sendText,
 } from './archivist-text.js';
 import { fillEmptyDescription } from './character-description.js';
 import { CONFIG } from './config.js';
@@ -92,7 +91,7 @@ const BACKSTORY_CONFLICTS = {
   unchecked:
     "Archivist's current version could not be checked. Your next edit tries again.",
   changed:
-    "Archivist has a different one. Copy your edit and save the Archivist backstory in this Actor's Backstory. Wait a few seconds, then make the edit again.",
+    "Archivist has a different one. Copy your edit. Then save the Archivist backstory in this Actor's Backstory, or clear the backstory in Archivist. Wait a few seconds, then edit the Backstory again.",
 };
 
 const isRealtimeActive = (settingsManager) =>
@@ -206,8 +205,9 @@ export function createActorBackstoryPusher(deps = {}) {
    */
   const projections = new Map();
   /**
-   * What each Actor last had to send, to skip edits that do not change it.
-   * @type {WeakMap<object, string|null>}
+   * What each Actor last had to send to its character, to skip edits that do
+   * not change it.
+   * @type {WeakMap<object, { archivistId: string|null, text: string|null }>}
    */
   const exported = new WeakMap();
   /** @type {Map<string, Promise<void>>} */
@@ -256,7 +256,10 @@ export function createActorBackstoryPusher(deps = {}) {
    * @param {object} doc
    */
   function track(doc) {
-    if (getLinkedId(doc)) exported.set(doc, readOutboundBackstory(doc));
+    exported.set(doc, {
+      archivistId: getLinkedId(doc),
+      text: readOutboundBackstory(doc),
+    });
   }
 
   async function sendLatestBackstory(archivistId, { doc }) {
@@ -271,22 +274,23 @@ export function createActorBackstoryPusher(deps = {}) {
       const latestDoc = resolveDoc(doc);
       if (latestDoc?.getFlag?.(moduleId, 'archivistId') !== archivistId) return;
 
+      await recordTextBeforeEdit(latestDoc, archivistId);
       const backstory = overwritten ?? readOutboundBackstory(latestDoc);
       if (backstory === null) return;
       const projection = projections.get(archivistId);
       const retry = new AbortController();
       retries.set(archivistId, retry);
-      let conflict;
+      const isRepair = overwritten !== undefined;
       // The Actor can be edited, hidden or relinked while Archivist is checked.
       const isCurrent = () =>
         !retry.signal.aborted &&
         isActiveWriter() &&
-        getLinkedId(latestDoc) === archivistId &&
-        readOutboundBackstory(latestDoc) === backstory;
-      const mayReplaceTheirs = async () => {
-        if (overwritten !== undefined) return isActiveWriter();
-        if (!isCurrent()) return false;
-        const status = await checkArchivistText(
+        (isRepair ||
+          (getLinkedId(latestDoc) === archivistId &&
+            readOutboundBackstory(latestDoc) === backstory));
+      let res;
+      try {
+        res = await sendText(
           { archivistApi, apiKey },
           {
             doc: latestDoc,
@@ -294,45 +298,32 @@ export function createActorBackstoryPusher(deps = {}) {
             field: 'backstory',
             text: backstory,
             isCurrent,
+            isRepair,
+            signal: retry.signal,
           }
-        );
-        conflict = BACKSTORY_CONFLICTS[status];
-        return (status === 'empty' || status === 'known') && isCurrent();
-      };
-      let res;
-      try {
-        res = await archivistApi.updateCharacter(
-          apiKey,
-          archivistId,
-          Utils.markMarkdownPayload({ backstory }),
-          { signal: retry.signal, shouldSend: mayReplaceTheirs }
         );
       } finally {
         if (retries.get(archivistId) === retry) retries.delete(archivistId);
       }
-      if (res?.success) {
-        await recordBaseline(latestDoc, archivistId, backstory);
-      } else if (conflict) {
+      const conflict = BACKSTORY_CONFLICTS[res.status];
+      if (conflict) {
         ui?.notifications?.warn?.(
           `${latestDoc.name}: the backstory was saved in Foundry only, because ${conflict}`,
           { permanent: true }
         );
-      } else if (!res?.cancelled) {
-        expectFailedText(latestDoc, archivistId, backstory);
-        if (res?.isBackstoryTooLong) {
-          ui?.notifications?.error?.(
-            `Failed to sync ${latestDoc?.name || res.entityName || 'character'}: Backstory exceeds the maximum length of 20,000 characters. Please shorten the backstory and try again.`,
-            { permanent: true }
-          );
-        } else {
-          console.warn('[RTS] updateActor failed', res?.message || '');
-        }
+      } else if (res.isBackstoryTooLong) {
+        ui?.notifications?.error?.(
+          `Failed to sync ${latestDoc.name || res.entityName || 'character'}: Backstory exceeds the maximum length of 20,000 characters. Please shorten the backstory and try again.`,
+          { permanent: true }
+        );
+      } else if (!res.success && !res.cancelled) {
+        console.warn('[RTS] updateActor failed', res.message || '');
       }
 
       // An edit that never landed overwrote nothing, and Archivist may hold
       // newer text than the projection by now. A repair that never landed still
       // has an overwrite to undo.
-      if (!res?.success && overwritten === undefined) return;
+      if (!res.success && !isRepair) return;
 
       // The PATCH may have overwritten a projection that arrived while it was
       // in flight. Send Archivist's text back, never the local field it was
@@ -375,6 +366,10 @@ export function createActorBackstoryPusher(deps = {}) {
    */
   function handleUpdate(doc, changes, options) {
     const archivistId = getLinkedId(doc);
+    const tracked = exported.get(doc);
+    const isRelinked = tracked?.archivistId !== archivistId;
+    track(doc);
+    if (isRelinked) forgetTextBeforeEdit(doc);
     if (!archivistId) return;
 
     const isMarked = hasProjectionOpMarker(changes, moduleId);
@@ -391,16 +386,14 @@ export function createActorBackstoryPusher(deps = {}) {
       // a push queued before the bulk run cannot fire after it ends.
       projections.set(archivistId, { text: texts?.projectedBackstory });
       cancel(archivistId);
-      expectTexts(doc, archivistId, texts ? [texts.projectedBackstory] : []);
     }
-
-    const previous = exported.get(doc);
-    track(doc);
     if (isMarked) return;
-    const next = exported.get(doc);
+
+    const previous = isRelinked ? undefined : tracked.text;
+    const next = exported.get(doc).text;
     // Noted even while nothing may be sent, because a later edit will be.
     if (typeof previous === 'string' && next !== previous)
-      expectTextBeforeEdit(doc, archivistId, previous);
+      noteTextBeforeEdit(doc, archivistId, previous);
     if (!settingsManager?.getApiKey?.()) return;
     if (!realtimeActive() || !isActiveWriter()) return;
     if (!hasChangedPath(changes, Utils.getActorBackstoryPath(doc))) return;

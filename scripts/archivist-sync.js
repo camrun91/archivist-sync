@@ -8,6 +8,7 @@
 
 // Import all module components
 import { CONFIG } from './modules/config.js';
+import { noteTextBeforeEdit } from './modules/archivist-text.js';
 import { settingsManager } from './modules/settings-manager.js';
 import { registerMapSceneSync } from './modules/map-scene-sync.js';
 import { archivistApi } from './services/archivist-api.js';
@@ -20,7 +21,6 @@ import {
 } from './modules/realtime-actor-push.js';
 import {
   isCharacterSheet,
-  readSheetHtml,
   saveCharacterDescription,
 } from './modules/character-description.js';
 import { linkIndexer } from './modules/links/indexer.js';
@@ -1320,7 +1320,7 @@ function installRealtimeSyncListeners() {
           { archivistApi, apiKey },
           flags.archivistId,
           {
-            before: options?.[CONFIG.MODULE_ID]?.htmlBefore ?? '',
+            before: options?.[CONFIG.MODULE_ID]?.textBefore ?? '',
             after: payload.description,
             name: parent.name,
             page,
@@ -1572,14 +1572,22 @@ function installRealtimeSyncListeners() {
   });
 }
 
-// The client that edits a character sheet tells the GM's client what it replaced.
+// The client that edits a character sheet tells the others what it replaced.
 Hooks.on('preUpdateJournalEntryPage', (page, changes, options) => {
   const flags = page?.parent?.getFlag?.(CONFIG.MODULE_ID, 'archivist');
   if (!changes?.text || !isCharacterSheet(flags?.sheetType)) return;
   options[CONFIG.MODULE_ID] = {
     ...options[CONFIG.MODULE_ID],
-    htmlBefore: readSheetHtml(page),
+    textBefore: Utils.toMarkdownForPage(page),
   };
+});
+
+// Noted even while nothing may be sent, because a later edit will be.
+Hooks.on('updateJournalEntryPage', (page, changes, options) => {
+  const { textBefore } = options?.[CONFIG.MODULE_ID] ?? {};
+  if (textBefore === undefined) return;
+  const { archivistId } = page.parent.getFlag(CONFIG.MODULE_ID, 'archivist');
+  if (archivistId) noteTextBeforeEdit(page, archivistId, textBefore);
 });
 
 // Header controls (v13): add quick-create buttons to Journal Directory

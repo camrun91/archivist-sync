@@ -1,37 +1,16 @@
 import { CONFIG } from './config.js';
 import { Utils } from './utils.js';
 
-// The baseline: a hash of the text that Archivist last had, as far as Foundry
-// knows. Players can read flags, so the text itself is never stored.
-export const BASELINE_FLAG = 'archivistTextHash';
+// The texts that Archivist may hold and Foundry knows, as `{ id, texts }`. It is
+// on the Actor for the backstory, and on the sheet's text page for the
+// description. Players can read flags, so the texts are only stored as hashes.
+export const KNOWN_TEXTS_FLAG = 'archivistTexts';
 
 /**
- * Texts that Archivist may hold without that being a conflict, for as long as
- * this client runs. It covers edits that no baseline has recorded yet.
- * @type {WeakMap<object, { archivistId: string, texts: string[] }>}
+ * Stands in for the flag while a document has none for its character.
+ * @type {WeakMap<object, { id: string, texts: string[] }>}
  */
-const expected = new WeakMap();
-
-const expectedTexts = (doc, archivistId) => {
-  const entry = expected.get(doc);
-  return entry?.archivistId === archivistId ? entry.texts : [];
-};
-
-/** Replace what this client expects Archivist to hold. */
-export function expectTexts(doc, archivistId, texts) {
-  expected.set(doc, { archivistId, texts });
-}
-
-/** Note the text before an edit, unless an earlier edit is still unsettled. */
-export function expectTextBeforeEdit(doc, archivistId, text) {
-  if (!expectedTexts(doc, archivistId).length)
-    expectTexts(doc, archivistId, [text]);
-}
-
-/** Note a text whose PATCH failed: Archivist may have stored it anyway. */
-export function expectFailedText(doc, archivistId, text) {
-  expectTexts(doc, archivistId, [...expectedTexts(doc, archivistId), text]);
-}
+const unrecorded = new WeakMap();
 
 /** cyrb53, a 53-bit non-cryptographic hash. */
 function hash(text) {
@@ -49,80 +28,190 @@ function hash(text) {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-/**
- * The baseline flag for a text. It names the character, so that a relinked
- * document does not reuse it.
- * @param {string} archivistId
- * @param {string} text
- * @returns {string}
- */
-export const baselineOf = (archivistId, text) =>
-  `${archivistId}:${hash(Utils.normalizeText(text))}`;
+/** The fingerprint of a text as Archivist stores it. */
+const exact = (text) => hash(text.replace(/\r\n?/g, '\n').trim());
+
+// Foundry often only has what a text says, without its notation. The tag keeps
+// that fingerprint apart from the exact ones.
+const tagged = (plain) => `~${hash(plain)}`;
+
+// What a text loses without a trace when Foundry reduces it to what it says:
+// images, the addresses of links, HTML and rules.
+const LOSSY =
+  /\]\(|<[a-z/!?]|^[ \t>]*\[[^\]\n]*\]:|^(?:[ \t>+]|\d+[.)][ \t])*(?:[-*_][ \t]*){3,}$/im;
 
 /**
- * Record on a document the text that Archivist now has. A failure is not
- * reported to the caller, because it must not stop a sync.
- * @param {Actor|JournalEntryPage} doc - the document that shows the text
- * @param {string} archivistId
- * @param {string} text
+ * What Foundry can have of a Markdown text: the text itself, or what is left
+ * after it was shown as HTML.
+ * @param {string} markdown
+ * @returns {string[]}
  */
-export async function recordBaseline(doc, archivistId, text) {
-  expectTexts(doc, archivistId, [text]);
-  // An empty text may always be replaced.
-  if (!Utils.normalizeText(text)) return;
-  const baseline = baselineOf(archivistId, text);
+export const plainForms = (markdown) =>
+  [markdown, Utils.markdownToStoredHtml(markdown)].map((form) =>
+    Utils.normalizeText(form)
+  );
+
+/** Every fingerprint that stands for a text of Archivist's. */
+function fingerprintsOf(theirs) {
+  const plain = LOSSY.test(theirs) ? [] : plainForms(theirs).filter(Boolean);
+  return [exact(theirs), ...plain.map(tagged)];
+}
+
+/** The fingerprints of a text in Foundry, which may lack its notation. */
+const foundryFingerprints = (text) => [
+  exact(text),
+  tagged(Utils.normalizeText(text)),
+];
+
+const isAnyOf = (theirs, fingerprints) =>
+  fingerprintsOf(theirs).some((print) => fingerprints.includes(print));
+
+/**
+ * Whether a text in Foundry says all that a text of Archivist's says.
+ * @param {string} theirs - Markdown, as Archivist stores it
+ * @param {string} text - HTML or Markdown
+ * @returns {boolean}
+ */
+export const isSameAsTheirs = (theirs, text) =>
+  isAnyOf(theirs, foundryFingerprints(text));
+
+const recordedTexts = (doc, archivistId) => {
+  const record = doc.getFlag?.(CONFIG.MODULE_ID, KNOWN_TEXTS_FLAG);
+  return record?.id === archivistId ? record.texts : undefined;
+};
+
+/** @returns {string[]} the fingerprints that Archivist's text may have */
+function knownTexts(doc, archivistId) {
+  const standIn = unrecorded.get(doc);
+  return (
+    recordedTexts(doc, archivistId) ??
+    (standIn?.id === archivistId ? standIn.texts : [])
+  );
+}
+
+/**
+ * The value of `KNOWN_TEXTS_FLAG` for a document that shows a text of
+ * Archivist's. Write it in the same update as the text.
+ * @param {string} archivistId
+ * @param {string} text - Markdown, as Archivist stores it
+ */
+export const toKnownText = (archivistId, text) => ({
+  id: archivistId,
+  texts: [exact(String(text ?? ''))],
+});
+
+/** Store what Archivist may hold. A failure must not stop a sync. */
+async function record(doc, archivistId, texts) {
+  if (!texts.length) return;
+  if (String(recordedTexts(doc, archivistId)) === String(texts)) return;
+  const value = { id: archivistId, texts };
   try {
-    if (doc.getFlag?.(CONFIG.MODULE_ID, BASELINE_FLAG) === baseline) return;
     await doc.update?.(
-      { [`flags.${CONFIG.MODULE_ID}.${BASELINE_FLAG}`]: baseline },
+      { [`flags.${CONFIG.MODULE_ID}.${KNOWN_TEXTS_FLAG}`]: value },
       { render: false }
     );
   } catch (e) {
+    unrecorded.set(doc, value);
     console.warn('[Archivist Sync] Could not record the synced text', e);
   }
 }
 
 /**
- * Compare Archivist's current text with an outgoing one and with what Foundry
- * knows. Only `empty` and `known` text may be replaced.
+ * Record on a document the text that Archivist has.
+ * @param {Actor|JournalEntryPage} doc - the document that shows the text
+ * @param {string} archivistId
+ * @param {string} text - Markdown, as Archivist stores it
+ */
+export const recordKnownText = (doc, archivistId, text) =>
+  record(doc, archivistId, toKnownText(archivistId, text).texts);
+
+/**
+ * Note the text before an edit. It only counts before the first sync, because
+ * the flag says more after that.
+ * @param {Actor|JournalEntryPage} doc
+ * @param {string} archivistId
+ * @param {string} text
+ */
+export function noteTextBeforeEdit(doc, archivistId, text) {
+  if (!knownTexts(doc, archivistId).length)
+    unrecorded.set(doc, { id: archivistId, texts: foundryFingerprints(text) });
+}
+
+/** Forget the text before an edit, because the document's link changed. */
+export const forgetTextBeforeEdit = (doc) => unrecorded.delete(doc);
+
+/** Store the noted text, so that a failed check survives a reload. */
+export const recordTextBeforeEdit = (doc, archivistId) =>
+  record(doc, archivistId, knownTexts(doc, archivistId));
+
+/**
+ * Send a text to Archivist, unless Archivist holds one that Foundry does not
+ * know. This is checked right before every attempt.
  * @param {object} deps
- * @param {object} deps.archivistApi - `getCharacter`
+ * @param {object} deps.archivistApi - `getCharacter`, `updateCharacter`
  * @param {string} deps.apiKey
  * @param {object} edit
  * @param {Actor|JournalEntryPage} edit.doc - the document that shows the text
  * @param {string} edit.archivistId
  * @param {'description'|'backstory'} edit.field
  * @param {string} edit.text - the outgoing Markdown
- * @param {() => boolean} [edit.isCurrent] - false once something replaced the edit
- * @returns {Promise<'empty'|'known'|'same'|'changed'|'unchecked'|'superseded'>}
+ * @param {object} [edit.fields] - other fields to send with it
+ * @param {() => boolean} edit.isCurrent - false once something replaced the edit
+ * @param {boolean} [edit.isFill] - only send it if Archivist has none
+ * @param {boolean} [edit.isRepair] - send it without looking at Archivist's
+ * @param {AbortSignal} [edit.signal]
+ * @returns {Promise<object>} the API result, with what the last check found as
+ *   `status`: `same`, `empty`, `known`, `changed` or `unchecked`
  */
-export async function checkArchivistText(
+export async function sendText(
   { archivistApi, apiKey },
-  { doc, archivistId, field, text, isCurrent = () => true }
+  { doc, archivistId, field, text, fields, isCurrent, isFill, isRepair, signal }
 ) {
-  const remote = await archivistApi.getCharacter(apiKey, archivistId);
-  if (!isCurrent()) return 'superseded';
-  if (!remote?.success) return 'unchecked';
+  let status;
+  /** What was known when the text was sent, or undefined if it never was. */
+  let knownBefore;
 
-  const theirs = String(remote.data?.[field] ?? '');
-  // Storing Markdown as HTML can change its notation, so compare both forms.
-  const forms = [theirs, Utils.markdownToStoredHtml(theirs)];
-  const isTheirs = (other) =>
-    forms.some((form) => Utils.isSameText(form, other));
-  const isKnown = () => {
-    // Content without text, such as an image, matches every empty text.
-    if (!Utils.normalizeText(theirs)) return false;
-    if (expectedTexts(doc, archivistId).some(isTheirs)) return true;
-    const baseline = doc.getFlag?.(CONFIG.MODULE_ID, BASELINE_FLAG);
-    return forms.some((form) => baselineOf(archivistId, form) === baseline);
+  const check = async () => {
+    const remote = await archivistApi.getCharacter(apiKey, archivistId);
+    if (!isCurrent()) return undefined;
+    if (!remote?.success) return 'unchecked';
+    const theirs = String(remote.data?.[field] ?? '');
+    let found = 'changed';
+    if (isSameAsTheirs(theirs, text)) found = 'same';
+    else if (!theirs.trim()) found = 'empty';
+    else if (isAnyOf(theirs, knownTexts(doc, archivistId))) found = 'known';
+    if (found !== 'changed') await recordKnownText(doc, archivistId, theirs);
+    return found;
   };
 
-  let status = 'changed';
-  if (isTheirs(text)) status = 'same';
-  else if (!theirs.trim()) status = 'empty';
-  else if (isKnown()) status = 'known';
+  const shouldSend = async () => {
+    if (!isRepair) {
+      status = await check();
+      if (status !== 'empty' && (isFill || status !== 'known')) return false;
+    }
+    if (!isCurrent()) return false;
+    knownBefore = knownTexts(doc, archivistId);
+    return true;
+  };
 
-  if (status === 'changed') expectTexts(doc, archivistId, [text]);
-  else await recordBaseline(doc, archivistId, theirs);
-  return status;
+  const res = await archivistApi.updateCharacter(
+    apiKey,
+    archivistId,
+    Utils.markMarkdownPayload({ ...fields, [field]: text }),
+    { signal, shouldSend }
+  );
+  const sent = res.sent?.[field] ?? text;
+  const known = knownTexts(doc, archivistId);
+  if (res.success) {
+    const held = res.data?.[field];
+    await record(doc, archivistId, [
+      exact(typeof held === 'string' ? held : sent),
+      // Text that was imported in the meantime can have arrived there later.
+      ...known.filter((print) => !knownBefore?.includes(print)),
+    ]);
+  } else if (knownBefore) {
+    // Archivist may have stored the text and still have failed to say so.
+    await record(doc, archivistId, [...known, exact(sent)]);
+  }
+  return { ...res, status };
 }

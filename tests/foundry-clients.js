@@ -82,10 +82,10 @@ function setupArchivist(t, characters) {
     },
     /** Every description or backstory that Archivist received, in order. */
     received: [],
-    /** Every other field that Archivist received. */
+    /** Every name that Archivist received. */
     names: [],
     warnings: [],
-    /** Replace these to fail or delay a request. */
+    /** Replace these to fail or delay a request, or to answer a PATCH. */
     onGet: async () => 200,
     onPatch: async () => 200,
     /** Answer the next request of this kind in another way. */
@@ -98,11 +98,11 @@ function setupArchivist(t, characters) {
     },
     /** Let every pause and backoff pass. Bounded, so a loop cannot hang. */
     async settle(seconds = 40) {
-      for (let i = 0; i < seconds; i += 1) {
-        await setImmediate();
-        t.mock.timers.tick(1_000);
+      for (let i = 0; i <= seconds; i += 1) {
+        if (i) t.mock.timers.tick(1_000);
+        // Enough turns for a request and the updates that follow it.
+        for (let turn = 0; turn < 10; turn += 1) await setImmediate();
       }
-      await setImmediate();
     },
   };
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
@@ -120,13 +120,19 @@ function setupArchivist(t, characters) {
       return Response.json(status === 200 ? data : {}, { status });
     }
     const payload = JSON.parse(body);
+    if (method === 'POST') {
+      const id = `created-${payload.character_name}`;
+      characters[id] = payload;
+      return Response.json({ ...payload, id });
+    }
     const { description, backstory = description } = payload;
-    if (backstory === undefined) archivist.names.push(payload.character_name);
-    else archivist.received.push(backstory);
-    const store = () => Object.assign(character, payload);
+    if (payload.character_name) archivist.names.push(payload.character_name);
+    if (backstory !== undefined) archivist.received.push(backstory);
+    let stored;
+    const store = () => (stored ??= { ...Object.assign(character, payload) });
     const status = await archivist.onPatch(store);
-    if (status === 200) store();
-    return Response.json(status === 200 ? character : {}, { status });
+    if (status instanceof Response) return status;
+    return Response.json(status === 200 ? store() : {}, { status });
   });
   return archivist;
 }
@@ -167,6 +173,14 @@ const flagMethods = {
     return this.update({ [`flags.${scope}.-=${key}`]: null });
   },
 };
+
+/** A document that only one client has. */
+export const createDocument = (data) =>
+  Object.assign(data, flagMethods, {
+    async update(changes) {
+      applyUpdate(data, changes);
+    },
+  });
 
 /**
  * A world that several GMs have open. The server keeps one stored document,
@@ -242,6 +256,8 @@ async function setupWorld(t, { archivist, stored, type, link, gms }) {
   async function update(gm, changes, options = {}) {
     const shared = structuredClone(options);
     clients[gm].call(`preUpdate${type}`, clients[gm].doc, changes, shared);
+    // The server has to answer before any client changes its copy.
+    await setImmediate();
     const diff = applyUpdate(stored, changes);
     if (!Object.keys(diff).length) return;
     for (const { doc, call } of clients) {
@@ -257,7 +273,7 @@ async function setupWorld(t, { archivist, stored, type, link, gms }) {
 /** A linked PF2e PC. Archivist has `remote` as its backstory. */
 export async function setupPc(
   t,
-  { backstory = '', remote = '', others = {}, gms = 1 } = {}
+  { backstory = '', isVisible = true, remote = '', others = {}, gms = 1 } = {}
 ) {
   const archivist = setupArchivist(t, {
     'character-1': { backstory: remote, description: 'AI lore' },
@@ -273,7 +289,9 @@ export async function setupPc(
       documentName: 'Actor',
       type: 'character',
       system: {
-        details: { biography: { backstory, visibility: { backstory: true } } },
+        details: {
+          biography: { backstory, visibility: { backstory: isVisible } },
+        },
       },
       flags: { [moduleId]: { archivistId: 'character-1' } },
     },
@@ -307,10 +325,11 @@ export async function setupPc(
 /** An Archivist character sheet. Archivist has `remote` as its description. */
 export async function setupSheet(
   t,
-  { text = '', format = 1, remote = '', gms = 1 } = {}
+  { text = '', format = 1, remote = '', others = {}, gms = 1 } = {}
 ) {
   const archivist = setupArchivist(t, {
     'character-1': { description: remote },
+    ...others,
   });
   const key = format === 2 ? 'markdown' : 'content';
   const journalFlags = { sheetType: 'npc', archivistId: 'character-1' };
@@ -338,6 +357,7 @@ export async function setupSheet(
   return {
     ...world,
     type,
+    link: (archivistId) => Object.assign(journalFlags, { archivistId }),
     async edit(...args) {
       await type(...args);
       await archivist.settle();

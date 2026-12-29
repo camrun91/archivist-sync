@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { recordBaseline } from '../scripts/modules/archivist-text.js';
+import { recordKnownText } from '../scripts/modules/archivist-text.js';
 import {
-  readSheetHtml,
-  recordSheetDescription,
   saveCharacterDescription,
+  sheetTextFlags,
 } from '../scripts/modules/character-description.js';
 import { createActorBackstoryPusher } from '../scripts/modules/realtime-actor-push.js';
 import { Utils } from '../scripts/modules/utils.js';
@@ -215,13 +214,13 @@ test('backstory: matching the Archivist text makes later edits sync again', asyn
   assert.equal(archivist.warnings.length, 1);
 });
 
-test('backstory: matching the refused text in Archivist makes later edits sync again', async (t) => {
+test('backstory: clearing the Archivist text makes later edits sync again', async (t) => {
   const { edit, archivist } = setupPc(t, {
     backstory: 'Orphan.',
     remote: webText,
   });
   await edit('Orphan!');
-  archivist.remote.backstory = 'Orphan!';
+  archivist.remote.backstory = '';
   await edit('Orphan?');
   assert.deepEqual(archivist.received, ['Orphan?']);
   assert.equal(archivist.warnings.length, 1);
@@ -469,7 +468,7 @@ test('backstory: text from Archivist or World Setup is known after a reload', as
     ],
     [
       'created by World Setup',
-      (actor) => recordBaseline(actor, 'character-2', '**Lore**'),
+      (actor) => recordKnownText(actor, 'character-2', '**Lore**'),
     ],
   ]) {
     await t.test(name, async (t) => {
@@ -551,7 +550,7 @@ function setupSheet(t, { text, remote }) {
     archivist,
     page,
     /** Save an edit, without waiting for it. */
-    save(after, before = readSheetHtml(page)) {
+    save(after, before = Utils.toMarkdownForPage(page)) {
       page.text.content = after;
       return saveCharacterDescription(
         { archivistApi: archivist.api, ui: archivist.ui, apiKey: 'key' },
@@ -632,14 +631,8 @@ test('description: an imported sheet knows what Archivist had', async (t) => {
     text: 'v1',
     remote: '**v0**',
   });
-  const sheet = (sheetType) => ({
-    getFlag: () => ({ sheetType, archivistId: 'character-1' }),
-    pages: { contents: [page] },
-  });
-  await recordSheetDescription(sheet('location'), '**v0**');
-  await recordSheetDescription(null, '**v0**');
-  assert.deepEqual(page.flags, {});
-  await recordSheetDescription(sheet('npc'), '**v0**');
+  assert.equal(sheetTextFlags('location', 'character-1', '**v0**'), undefined);
+  page.flags[moduleId] = sheetTextFlags('npc', 'character-1', '**v0**');
   save('v2');
   await archivist.settle();
   assert.deepEqual(archivist.received, ['v2']);

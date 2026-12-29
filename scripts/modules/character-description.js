@@ -1,10 +1,11 @@
 import {
-  checkArchivistText,
-  expectFailedText,
-  expectTextBeforeEdit,
-  recordBaseline,
+  KNOWN_TEXTS_FLAG,
+  noteTextBeforeEdit,
+  plainForms,
+  recordTextBeforeEdit,
+  sendText,
+  toKnownText,
 } from './archivist-text.js';
-import { CONFIG } from './config.js';
 import { Utils } from './utils.js';
 
 const CHARACTER_SHEETS = new Set(['pc', 'npc', 'creature', 'character']);
@@ -13,35 +14,26 @@ export const isCharacterSheet = (sheetType) =>
   CHARACTER_SHEETS.has(String(sheetType || '').toLowerCase());
 
 /**
- * A sheet page's text as HTML, to pass as `before` after a later edit.
- * @param {JournalEntryPage|null} page
- * @returns {string}
+ * The module flags for the text page of a sheet that gets a description from
+ * Archivist. A later edit may then replace it, and `op` keeps the other GMs'
+ * clients from sending it back.
+ * @param {string} sheetType
+ * @param {string} archivistId
+ * @param {string} description - Markdown, as Archivist stores it
+ * @returns {object|undefined} undefined for other sheets
  */
-export function readSheetHtml(page) {
-  const text = Utils.extractPageHtml(page);
-  return Number(page?.text?.format ?? 0) === 2
-    ? Utils.markdownToStoredHtml(text)
-    : text;
-}
-
-/**
- * Record on a character sheet the description that Archivist has, so that a
- * later edit of the sheet may replace it. Other sheets are left alone.
- * @param {JournalEntry|null} journal
- * @param {string} [description] - Markdown, as Archivist stores it
- */
-export async function recordSheetDescription(journal, description) {
-  const { sheetType, archivistId } =
-    journal?.getFlag(CONFIG.MODULE_ID, 'archivist') ?? {};
-  if (!description || !archivistId || !isCharacterSheet(sheetType)) return;
-  const page = journal.pages.contents.find((p) => p.type === 'text');
-  if (page) await recordBaseline(page, archivistId, description);
+export function sheetTextFlags(sheetType, archivistId, description) {
+  if (!isCharacterSheet(sheetType)) return undefined;
+  return {
+    [KNOWN_TEXTS_FLAG]: toKnownText(archivistId, description),
+    op: Date.now(),
+  };
 }
 
 const CONFLICTS = {
   unchecked: "Archivist's current version could not be checked.",
   changed:
-    'it has changed in Archivist since this sheet was last synced. Copy your edit, sync the sheet from Archivist, then make the edit again.',
+    'it has changed in Archivist since this sheet was last synced. Copy your edit, sync the sheet from Archivist or clear the description there, then make the edit again.',
 };
 
 /**
@@ -63,10 +55,17 @@ function runInTurn(archivistId, save) {
 }
 
 /**
+ * What each page held at its latest save. Any other text came from Archivist,
+ * and a save that still waits must not replace it.
+ * @type {WeakMap<object, string>}
+ */
+const savedTexts = new WeakMap();
+
+/**
  * Save an edit made on an Archivist character sheet. Archivist's AI also writes
  * the description, so it is only sent while Archivist has none, or while the GM
- * changed it and Archivist still holds the text that Foundry last knew of.
- * Emptying the sheet does not empty Archivist. The other fields are always sent.
+ * changed it and Archivist still holds a text that Foundry knows. Emptying the
+ * sheet does not empty Archivist. The other fields are always sent.
  *
  * @param {object} deps
  * @param {object} deps.archivistApi - `getCharacter`, `updateCharacter`
@@ -74,60 +73,54 @@ function runInTurn(archivistId, save) {
  * @param {string} deps.apiKey
  * @param {string} archivistId
  * @param {object} edit
- * @param {string} edit.before - `readSheetHtml` before the edit
- * @param {string} edit.after - the sheet's text now, as Markdown
+ * @param {string} edit.before - `Utils.toMarkdownForPage` before the edit
+ * @param {string} edit.after - and after it
  * @param {string} edit.name - the character's name, for messages
  * @param {JournalEntryPage} [edit.page] - the page that shows the text
  * @param {object} [edit.fields] - other fields to send
  * @returns {Promise<object|null>} the API result, or null when nothing was sent
  */
-export function saveCharacterDescription(deps, archivistId, edit) {
-  return runInTurn(archivistId, () => save(deps, archivistId, edit));
-}
-
-async function save(
+export function saveCharacterDescription(
   { archivistApi, ui = globalThis.ui, apiKey },
   archivistId,
   { before, after, name, page, fields = {} }
 ) {
-  const isChanged = !Utils.isSameText(before, after);
   const doc = page ?? {};
-  if (isChanged) expectTextBeforeEdit(doc, archivistId, before);
-  let conflict;
+  // The sheet's editor drops the notation of a Markdown page, which is no edit.
+  const isChanged = !plainForms(before).includes(Utils.normalizeText(after));
+  noteTextBeforeEdit(doc, archivistId, before);
+  savedTexts.set(doc, Utils.extractPageHtml(page));
 
-  const mayReplaceTheirs = async () => {
-    const status = await checkArchivistText(
-      { archivistApi, apiKey },
-      { doc, archivistId, field: 'description', text: after }
-    );
-    conflict = CONFLICTS[status];
-    return status === 'empty' || (isChanged && status === 'known');
-  };
-
-  if (!Utils.isSameText(after, '')) {
-    const res = await archivistApi.updateCharacter(
+  return runInTurn(archivistId, async () => {
+    await recordTextBeforeEdit(doc, archivistId);
+    if (after.trim()) {
+      const res = await sendText(
+        { archivistApi, apiKey },
+        {
+          doc,
+          archivistId,
+          field: 'description',
+          text: after,
+          fields,
+          isCurrent: () => savedTexts.get(doc) === Utils.extractPageHtml(page),
+          isFill: !isChanged,
+        }
+      );
+      if (!res.cancelled) return res;
+      const conflict = CONFLICTS[res.status];
+      if (isChanged && conflict)
+        ui?.notifications?.warn?.(
+          `${name}: the description was saved in Foundry only, because ${conflict}`,
+          { permanent: true }
+        );
+    }
+    if (!Object.keys(fields).length) return null;
+    return archivistApi.updateCharacter(
       apiKey,
       archivistId,
-      Utils.markMarkdownPayload({ ...fields, description: after }),
-      { shouldSend: mayReplaceTheirs }
+      Utils.markMarkdownPayload({ ...fields })
     );
-    if (!res.cancelled) {
-      if (res.success) await recordBaseline(doc, archivistId, after);
-      else expectFailedText(doc, archivistId, after);
-      return res;
-    }
-    if (isChanged && conflict)
-      ui?.notifications?.warn?.(
-        `${name}: the description was saved in Foundry only, because ${conflict}`,
-        { permanent: true }
-      );
-  }
-  if (!Object.keys(fields).length) return null;
-  return archivistApi.updateCharacter(
-    apiKey,
-    archivistId,
-    Utils.markMarkdownPayload({ ...fields })
-  );
+  });
 }
 
 /**

@@ -7,7 +7,11 @@ import {
   removeArchivistSection,
   toArchivistBlock,
 } from './merge.js';
-import { BASELINE_FLAG, baselineOf } from '../archivist-text.js';
+import {
+  isSameAsTheirs,
+  KNOWN_TEXTS_FLAG,
+  toKnownText,
+} from '../archivist-text.js';
 import { CONFIG } from '../config.js';
 import { Utils } from '../utils.js';
 
@@ -265,8 +269,12 @@ function readStoredField(doc, path) {
 }
 
 /** Merge a block into a field, without repeating text the field already has. */
-function mergeOnce(current, html, field) {
-  return !hasArchivistSection(current) && Utils.isSameText(current, html)
+function mergeOnce(
+  current,
+  html,
+  { field, isRepeated = Utils.isSameText(current, html) } = {}
+) {
+  return !hasArchivistSection(current) && isRepeated
     ? toArchivistBlock(current, field)
     : mergeArchivistSection(current, html, field);
 }
@@ -312,14 +320,14 @@ async function projectTexts(doc, { description, backstory, archivistId }) {
   const backstoryPath = Utils.getActorBackstoryPath(doc);
   const options = {};
   if (backstory && backstoryPath) {
-    update[backstoryPath] = mergeOnce(
-      readStoredField(doc, backstoryPath),
-      backstory.html,
-      'backstory'
-    );
+    const current = readStoredField(doc, backstoryPath);
+    update[backstoryPath] = mergeOnce(current, backstory.html, {
+      field: 'backstory',
+      isRepeated: isSameAsTheirs(backstory.markdown, current),
+    });
     options.projectedBackstory = backstory.markdown;
     if (archivistId)
-      update[`flags.${CONFIG.MODULE_ID}.${BASELINE_FLAG}`] = baselineOf(
+      update[`flags.${CONFIG.MODULE_ID}.${KNOWN_TEXTS_FLAG}`] = toKnownText(
         archivistId,
         backstory.markdown
       );
