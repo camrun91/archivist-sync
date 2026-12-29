@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also works after a reload, and when another GM's client takes over.
 - An edit on a character sheet that still waits to be sent no longer replaces a
   newer description that you import in the meantime.
+- After you clear a sheet, older text that the page still held no longer comes
+  back or goes to Archivist.
 - Saving a Markdown character sheet without a change no longer counts as an edit.
   If you add a secret that is not revealed in the sheet's editor, it stays a
   secret.
