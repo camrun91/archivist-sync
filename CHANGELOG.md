@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Backstory edit never replaces a backstory in Archivist that Foundry has not
   seen. Before each send, the module checks Archivist. If the backstory there is
   different from the one that Foundry last knew of, the edit stays in Foundry and
-  a warning tells you how to continue.
+  a warning tells you how to continue. An image, a link, or a secret that was
+  added in Archivist also counts as a difference.
 
 ### Changed
 - Edits to a Foundry Actor no longer change an existing description in Archivist,
@@ -49,7 +50,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - After a character sheet save fails, or when two saves overlap, the next save no
-  longer warns that the description changed in Archivist when it did not.
+  longer warns that the description changed in Archivist when it did not. This
+  also works after a reload, and when another GM's client takes over.
+- An edit on a character sheet that still waits to be sent no longer replaces a
+  newer description that you import in the meantime.
+- Saving a Markdown character sheet without a change no longer counts as an edit.
+  If you add a secret that is not revealed in the sheet's editor, it stays a
+  secret.
+- Archivist's error for a description over 10,000 characters now always shows the
+  message about its length.
 - World Setup no longer skips a character whose Backstory is over 20,000
   characters. It creates the character without the Backstory and warns you.
 - Importing a description that the Actor already has no longer shows it twice.

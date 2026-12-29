@@ -479,12 +479,13 @@ export class ArchivistApiService {
         }
         const detailStr = String(detail).toLowerCase();
         const isDescriptionTooLong =
-          detailStr.includes('description') &&
-          (detailStr.includes('too long') ||
-            detailStr.includes('exceeds') ||
-            detailStr.includes('maximum') ||
-            detailStr.includes('10000') ||
-            detailStr.includes('10,000'));
+          tooLongField === 'description' ||
+          (detailStr.includes('description') &&
+            (detailStr.includes('too long') ||
+              detailStr.includes('exceeds') ||
+              detailStr.includes('maximum') ||
+              detailStr.includes('10000') ||
+              detailStr.includes('10,000')));
 
         if (isDescriptionTooLong) {
           const error = new Error(

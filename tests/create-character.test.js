@@ -6,7 +6,10 @@ import { Utils } from '../scripts/modules/utils.js';
 import { ArchivistApiService } from '../scripts/services/archivist-api.js';
 
 /** Create a character in an Archivist that enforces its text limits. */
-async function create(t, { backstory, description = 'A | B' }) {
+async function create(
+  t,
+  { backstory, description = 'A | B', tooLong = (detail) => [detail] }
+) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   t.mock.method(console, 'error', () => {});
   const received = [];
@@ -17,10 +20,7 @@ async function create(t, { backstory, description = 'A | B' }) {
       .filter(([key, limit]) => payload[key]?.length > limit)
       .map(([key]) => key)[0];
     if (!field) return Response.json({ id: 'character-1' });
-    const detail =
-      field === 'backstory'
-        ? [{ type: 'string_too_long', loc: ['body', field] }]
-        : 'Description exceeds the maximum length';
+    const detail = tooLong({ type: 'string_too_long', loc: ['body', field] });
     return Response.json({ detail }, { status: 422 });
   });
   const run = createCharacterWithOptionalBackstory(
@@ -76,3 +76,11 @@ test(
     assert.equal(received.length, 2);
   }
 );
+
+test('a description that is too long is also reported as one sentence', async (t) => {
+  const { res } = await create(t, {
+    description: 'x'.repeat(10_001),
+    tooLong: () => 'Description exceeds the maximum length',
+  });
+  assert.equal(res.isDescriptionTooLong, true);
+});
