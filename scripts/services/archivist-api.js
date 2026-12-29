@@ -330,7 +330,8 @@ export class ArchivistApiService {
     const useKeepalive = isWrite && bodySize < 60000;
 
     while (attempt <= maxRetries) {
-      if (signal?.aborted || !(await shouldSend())) {
+      // `shouldSend` can take a while, so the signal is tested again after it.
+      if (signal?.aborted || !(await shouldSend()) || signal?.aborted) {
         const error = new Error(`${method} ${path} was cancelled`);
         error.isCancelled = true;
         throw error;

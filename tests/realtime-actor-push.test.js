@@ -41,9 +41,9 @@ function actor(archivistId = 'character-1', backstory = '') {
     system: { details: { backstory } },
     getFlag(scope, key) {
       assert.equal(scope, moduleId);
-      assert.equal(key, 'archivistId');
-      return this.archivistId;
+      return key === 'archivistId' ? this.archivistId : undefined;
     },
+    async update() {},
   };
 }
 
@@ -317,13 +317,14 @@ test('a rejected PATCH does not send an older projection over newer Archivist te
 });
 
 /**
- * Connect the real API client to a fake Archivist that answers each PATCH with
- * the next status, or a promise of one, and stores the backstory only when
- * that status is 200.
+ * Connect the real API client to a fake Archivist that holds `Original`. It
+ * answers each PATCH with the next status, or a promise of one, and stores the
+ * backstory only when that status is 200.
  */
 function fakeArchivist(t, statuses) {
   const remote = { backstory: 'Original', received: [] };
-  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+  t.mock.method(globalThis, 'fetch', async (_url, { method, body }) => {
+    if (method === 'GET') return Response.json({ backstory: remote.backstory });
     const { backstory } = JSON.parse(body);
     remote.received.push(backstory);
     const status = await statuses.shift();
@@ -336,6 +337,15 @@ function fakeArchivist(t, statuses) {
   return remote;
 }
 
+/** Edit an Actor that has the same backstory as `fakeArchivist`. */
+async function editOriginal(sync, text) {
+  const doc = actor('character-1', 'Original');
+  sync.track(doc);
+  doc.system.details.backstory = text;
+  await sync.handleUpdate(doc, { [path]: text });
+  return doc;
+}
+
 const project = (sync, doc, projectedBackstory) =>
   sync.handleUpdate(
     doc,
@@ -346,8 +356,7 @@ const project = (sync, doc, projectedBackstory) =>
 test('a rate-limited PATCH is retried while nothing supersedes it', async (t) => {
   const remote = fakeArchivist(t, [429, 200]);
   const sync = setup(t, { archivistApi: new ArchivistApiService() });
-  const doc = actor('character-1', 'Local edit');
-  await sync.handleUpdate(doc, { [path]: 'Local edit' });
+  await editOriginal(sync, 'Local edit');
   const run = sync.fireNext();
   await setImmediate();
   assert.deepEqual(remote.received, ['Local edit']);
@@ -360,8 +369,7 @@ test('a rate-limited PATCH is retried while nothing supersedes it', async (t) =>
 test('a rate-limited PATCH is not retried after another GM takes over', async (t) => {
   const remote = fakeArchivist(t, [429, 200]);
   const sync = setup(t, { archivistApi: new ArchivistApiService() });
-  const doc = actor('character-1', 'Stale edit');
-  await sync.handleUpdate(doc, { [path]: 'Stale edit' });
+  await editOriginal(sync, 'Stale edit');
   const run = sync.fireNext();
   await setImmediate();
 
@@ -398,8 +406,7 @@ for (const [name, supersede] of [
   test(`a rate-limited PATCH stops waiting and is not retried when ${name}`, async (t) => {
     const remote = fakeArchivist(t, [429, 200]);
     const sync = setup(t, { archivistApi: new ArchivistApiService() });
-    const doc = actor('character-1', 'Stale edit');
-    await sync.handleUpdate(doc, { [path]: 'Stale edit' });
+    const doc = await editOriginal(sync, 'Stale edit');
     let finished = false;
     sync.fireNext().then(() => {
       finished = true;
@@ -423,8 +430,7 @@ test('a projection that interrupts a rate-limited repair is restored instead', a
   const firstStatus = deferred();
   const remote = fakeArchivist(t, [firstStatus.promise, 429, 200]);
   const sync = setup(t, { archivistApi: new ArchivistApiService() });
-  const doc = actor('character-1', 'Local edit');
-  await sync.handleUpdate(doc, { [path]: 'Local edit' });
+  const doc = await editOriginal(sync, 'Local edit');
   sync.fireNext();
   await setImmediate();
   await project(sync, doc, 'Revision B');
@@ -1124,8 +1130,10 @@ test('a backstory over the schema limit is reported as a backstory', async (t) =
       input: 'A long description of the exceeds maximum kind',
     },
   ];
-  t.mock.method(globalThis, 'fetch', async () =>
-    Response.json({ detail }, { status: 422 })
+  t.mock.method(globalThis, 'fetch', async (_url, { method }) =>
+    method === 'GET'
+      ? Response.json({ backstory: '' })
+      : Response.json({ detail }, { status: 422 })
   );
   const { sync } = setupPf2e(
     t,

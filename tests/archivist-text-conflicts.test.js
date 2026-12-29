@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { recordBaseline } from '../scripts/modules/archivist-text.js';
 import {
   readSheetHtml,
+  recordSheetDescription,
   saveCharacterDescription,
 } from '../scripts/modules/character-description.js';
 import { createActorBackstoryPusher } from '../scripts/modules/realtime-actor-push.js';
@@ -178,19 +180,17 @@ function setupPc(t, { backstory = '', remote = '' } = {}) {
   };
 }
 
-for (const [name, from, to] of [
+for (const [name, from, to, remote = webText] of [
   ['an edit', 'Orphan.', 'Orphan!'],
   ['the first text', '', 'x'],
   ['clearing the text', 'Orphan.', ''],
+  ['the first text', '', 'x', '<p><img src="map.png"></p>'],
 ]) {
-  test(`backstory: ${name} never replaces a backstory that Foundry has not seen`, async (t) => {
-    const { edit, archivist, actor } = setupPc(t, {
-      backstory: from,
-      remote: webText,
-    });
+  test(`backstory: ${name} never replaces ${remote}`, async (t) => {
+    const { edit, archivist, actor } = setupPc(t, { backstory: from, remote });
     await edit(to);
     assert.deepEqual(archivist.received, []);
-    assert.equal(archivist.remote.backstory, webText);
+    assert.equal(archivist.remote.backstory, remote);
     assert.equal(actor.system.details.biography.backstory, to);
     assert.equal(archivist.warnings.length, 1);
     assert.match(
@@ -441,7 +441,7 @@ test('backstory: Archivist already having the edit is not a conflict', async (t)
 });
 
 test('backstory: a relinked Actor does not reuse what it knew of its old character', async (t) => {
-  const { edit, archivist, actor } = setupPc(t, {
+  const { edit, archivist, actor, state } = setupPc(t, {
     backstory: 'One',
     remote: 'One',
   });
@@ -450,12 +450,55 @@ test('backstory: a relinked Actor does not reuse what it knew of its old charact
   await edit('Three');
   assert.deepEqual(archivist.received, ['Two', 'Three']);
 
-  await actor.update({ [`flags.${moduleId}.archivistId`]: 'character-3' });
-  // What character-2 had is not something that this Actor may replace here.
-  archivist.remote.backstory = 'Two';
+  state.enabled = false;
   await edit('Four');
+  state.enabled = true;
+  // The new character happens to have what the old one had.
+  await actor.update({ [`flags.${moduleId}.archivistId`]: 'character-3' });
+  await edit('Five');
   assert.deepEqual(archivist.received, ['Two', 'Three']);
   assert.equal(archivist.warnings.length, 1);
+});
+
+test('backstory: text from Archivist or World Setup is known after a reload', async (t) => {
+  for (const [name, link] of [
+    [
+      'projected before the Actor is linked',
+      (actor) =>
+        projectCharacter(actor, { id: 'character-2', backstory: '**Lore**' }),
+    ],
+    [
+      'created by World Setup',
+      (actor) => recordBaseline(actor, 'character-2', '**Lore**'),
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const { actor, archivist, connect, edit, state } = setupPc(t, {
+        backstory: 'Mine.',
+        remote: '**Lore**',
+      });
+      const updates = t.mock.method(actor, 'update').mock;
+      await link(actor);
+      assert.equal(updates.callCount(), 1);
+      const [changes, options] = updates.calls[0].arguments;
+      assert.equal(options.render, false);
+      // Players can read flags.
+      assert.doesNotMatch(
+        JSON.stringify(
+          Object.entries(changes).filter(([key]) => key.startsWith('flags.'))
+        ),
+        /Lore/
+      );
+      await actor.update({ [`flags.${moduleId}.archivistId`]: 'character-2' });
+      state.enabled = false;
+      await edit('Edited while sync was off');
+      state.enabled = true;
+      connect();
+      await edit('Edited');
+      assert.deepEqual(archivist.received, ['Edited']);
+      assert.deepEqual(archivist.warnings, []);
+    });
+  }
 });
 
 test('backstory: failing to store what Archivist has does not stop sync', async (t) => {
@@ -582,4 +625,33 @@ test('description: a save after a reload knows what Archivist last had', async (
   assert.equal(archivist.remote.description, 'AI lore');
   assert.equal(archivist.warnings.length, 1);
   assert.match(archivist.warnings[0], /changed in Archivist/);
+});
+
+test('description: an imported sheet knows what Archivist had', async (t) => {
+  const { save, archivist, page } = setupSheet(t, {
+    text: 'v1',
+    remote: '**v0**',
+  });
+  const sheet = (sheetType) => ({
+    getFlag: () => ({ sheetType, archivistId: 'character-1' }),
+    pages: { contents: [page] },
+  });
+  await recordSheetDescription(sheet('location'), '**v0**');
+  await recordSheetDescription(null, '**v0**');
+  assert.deepEqual(page.flags, {});
+  await recordSheetDescription(sheet('npc'), '**v0**');
+  save('v2');
+  await archivist.settle();
+  assert.deepEqual(archivist.received, ['v2']);
+});
+
+test('description: retyping an emptied sheet is no conflict', async (t) => {
+  const { save, archivist } = setupSheet(t, { text: 'v0', remote: 'v0' });
+  save('');
+  await archivist.settle();
+  assert.deepEqual(archivist.received, []);
+  save('v1');
+  await archivist.settle();
+  assert.deepEqual(archivist.received, ['v1']);
+  assert.deepEqual(archivist.warnings, []);
 });

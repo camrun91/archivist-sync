@@ -1323,6 +1323,7 @@ function installRealtimeSyncListeners() {
             before: options?.[CONFIG.MODULE_ID]?.htmlBefore ?? '',
             after: payload.description,
             name: parent.name,
+            page,
           }
         );
       } else if (sheetType === 'item') {

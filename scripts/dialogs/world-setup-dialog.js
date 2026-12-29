@@ -3,7 +3,11 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { Utils } from '../modules/utils.js';
 import { AdapterRegistry } from '../modules/projection/adapter-registry.js';
-import { fillEmptyDescription } from '../modules/character-description.js';
+import { recordBaseline } from '../modules/archivist-text.js';
+import {
+  fillEmptyDescription,
+  recordSheetDescription,
+} from '../modules/character-description.js';
 
 /**
  * World Setup Dialog - Step-by-step initialization process for new Foundry worlds
@@ -1485,8 +1489,9 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         }
         if (job.archivistId) {
           await setArchivistFlag(job.kind, doc, job.archivistId);
+          let filled = null;
           if (doc.documentName === 'Actor') {
-            const filled = await fillEmptyDescription(
+            filled = await fillEmptyDescription(
               { archivistApi, apiKey },
               job.archivistId,
               doc
@@ -1574,6 +1579,9 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                   worldId: campaignId,
                   folderId: targetFolderId || null,
                 });
+                // Without a fill, Archivist has text that this sheet lacks.
+                if (filled?.success)
+                  await recordSheetDescription(journal, html);
                 if (journal && doc?.id) {
                   const flags =
                     journal.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
@@ -1608,17 +1616,18 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
 
         // Create in Archivist
         let res = { success: false, data: null };
+        let character = null;
         if (job.kind === 'PC' || job.kind === 'NPC' || job.kind === 'CREATURE') {
-          const payload = {
+          character = {
             ...getMappedFields(job.kind, doc),
             type: job.kind === 'CREATURE' ? 'Creature' : job.kind,
             campaign_id: campaignId,
           };
           console.debug(`Archivist Sync | Creating ${job.kind} character:`, {
-            name: payload.character_name,
+            name: character.character_name,
             campaignId,
           });
-          res = await archivistApi.createCharacter(apiKey, payload);
+          res = await archivistApi.createCharacter(apiKey, character);
         } else if (job.kind === 'Item') {
           const payload = {
             ...getMappedFields('Item', doc),
@@ -1676,6 +1685,8 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         const newId = res?.data?.id;
         if (res.success && newId) {
           await setArchivistFlag(job.kind, doc, newId);
+          if (character?.backstory)
+            await recordBaseline(doc, newId, character.backstory);
           this.syncStatus.logs.push(
             `Created ${job.kind} '${doc.name}' in Archivist → ${newId}`
           );
@@ -1711,6 +1722,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 worldId: campaignId,
                 folderId: targetFolderId || null,
               });
+              await recordSheetDescription(journal, character.description);
 
               if (journal && doc?.id) {
                 const flags =
@@ -2211,6 +2223,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             worldId: campaignId,
             folderId: targetFolderId || null,
           });
+          await recordSheetDescription(journal, c.description);
           if (journal) {
             const flags = journal.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
             flags.foundryRefs = flags.foundryRefs || {

@@ -2,6 +2,7 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { CONFIG } from '../modules/config.js';
 import { Utils } from '../modules/utils.js';
+import { recordSheetDescription } from '../modules/character-description.js';
 import {
   journalHtmlForSync,
   journalPageHtml,
@@ -1051,6 +1052,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
         htmlContent = restoreJournalLinks(page, htmlContent);
       }
       await Utils.ensureJournalTextPage(j, htmlContent);
+      await recordSheetDescription(j, markdownContent);
     }
     if (changes.image) {
       const imageUrl = String(changes.image.to || '');
@@ -1254,6 +1256,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       sort,
     });
     if (!journal) return;
+    await recordSheetDescription(journal, markdownContent);
     // For journals, set GM-only default permissions
     if (sheetType === 'journal') {
       try {

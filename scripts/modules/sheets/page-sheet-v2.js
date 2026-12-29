@@ -1071,6 +1071,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
             before: this._htmlBeforeEdit ?? '',
             after: Utils.toMarkdownIfHtml(html),
             name: nameNow,
+            page: infoPage,
             fields: { character_name: nameNow },
           }
         );

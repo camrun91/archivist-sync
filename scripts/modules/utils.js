@@ -173,15 +173,22 @@ export class Utils {
   }
 
   /**
+   * Reduce a text, HTML or Markdown, to what it says.
+   * @param {string} text
+   * @returns {string}
+   */
+  static normalizeText(text) {
+    return this.toMarkdownIfHtml(text).replace(/\s+/g, ' ').trim();
+  }
+
+  /**
    * Compare two texts, HTML or Markdown, by what they say.
    * @param {string} a
    * @param {string} b
    * @returns {boolean}
    */
   static isSameText(a, b) {
-    const normalize = (text) =>
-      this.toMarkdownIfHtml(text).replace(/\s+/g, ' ').trim();
-    return normalize(a) === normalize(b);
+    return this.normalizeText(a) === this.normalizeText(b);
   }
 
   /**

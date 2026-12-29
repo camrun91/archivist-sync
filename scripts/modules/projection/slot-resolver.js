@@ -7,6 +7,7 @@ import {
   removeArchivistSection,
   toArchivistBlock,
 } from './merge.js';
+import { BASELINE_FLAG, baselineOf } from '../archivist-text.js';
 import { CONFIG } from '../config.js';
 import { Utils } from '../utils.js';
 
@@ -289,9 +290,10 @@ function hasLegacyDescription(actor) {
  * @param {{ html: string, markdown?: string }} [texts.description]
  * @param {{ html: string, markdown: string }} [texts.backstory] - ignored when
  *   the Actor has no backstory field
+ * @param {string} [texts.archivistId] - the character that the texts are from
  * @returns {Promise<{ target: 'field', path: string } | { target: 'none' }>}
  */
-async function projectTexts(doc, { description, backstory }) {
+async function projectTexts(doc, { description, backstory, archivistId }) {
   const update = {};
   const slot = await pickDescriptionSlot(doc);
   if (slot.kind === 'field') {
@@ -316,6 +318,11 @@ async function projectTexts(doc, { description, backstory }) {
       'backstory'
     );
     options.projectedBackstory = backstory.markdown;
+    if (archivistId)
+      update[`flags.${CONFIG.MODULE_ID}.${BASELINE_FLAG}`] = baselineOf(
+        archivistId,
+        backstory.markdown
+      );
   }
   const paths = Object.keys(update);
   if (!paths.length) return { target: 'none' };
@@ -345,7 +352,7 @@ export async function projectDescription(doc, archivistHtml) {
  * Project an Archivist character onto its Actor. Fields that are empty in
  * Archivist leave the Actor as it is.
  * @param {Actor} actor
- * @param {{ description?: string, backstory?: string }} character
+ * @param {{ id?: string, description?: string, backstory?: string }} character
  */
 export async function projectCharacter(actor, character) {
   const toText = (value) => {
@@ -357,7 +364,10 @@ export async function projectCharacter(actor, character) {
   const description = toText(character?.description);
   const backstory = toText(character?.backstory);
   if (!description && !backstory) return { target: 'none' };
-  return projectTexts(actor, { description, backstory });
+  // World Setup projects some characters before it links them.
+  const archivistId =
+    character.id ?? actor.getFlag?.(CONFIG.MODULE_ID, 'archivistId');
+  return projectTexts(actor, { description, backstory, archivistId });
 }
 
 /**

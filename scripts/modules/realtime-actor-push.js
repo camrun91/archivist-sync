@@ -1,3 +1,10 @@
+import {
+  checkArchivistText,
+  expectFailedText,
+  expectTextBeforeEdit,
+  expectTexts,
+  recordBaseline,
+} from './archivist-text.js';
 import { fillEmptyDescription } from './character-description.js';
 import { CONFIG } from './config.js';
 import {
@@ -81,6 +88,13 @@ function getLinkedCharacterId(doc, moduleId) {
   return doc?.getFlag?.(moduleId, 'archivistId') || null;
 }
 
+const BACKSTORY_CONFLICTS = {
+  unchecked:
+    "Archivist's current version could not be checked. Your next edit tries again.",
+  changed:
+    "Archivist has a different one. Copy your edit, replace this Actor's Backstory with the one from Archivist, then make the edit again.",
+};
+
 const isRealtimeActive = (settingsManager) =>
   !!settingsManager?.isRealtimeSyncEnabled?.() &&
   !settingsManager?.isRealtimeSyncSuppressed?.();
@@ -156,11 +170,12 @@ export function createEmptyDescriptionFiller(deps = {}) {
 
 /**
  * Create the debounced pusher behind the `updateActor` hook. It sends a PC's
- * backstory and nothing else.
+ * backstory and nothing else, and it only replaces text in Archivist that
+ * Foundry knows.
  *
  * @param {object} deps
  * @param {object} deps.settingsManager - `isRealtimeSyncEnabled`, `isRealtimeSyncSuppressed`, `getApiKey`
- * @param {object} deps.archivistApi - `updateCharacter(apiKey, id, payload, { signal, shouldSend })`
+ * @param {object} deps.archivistApi - `getCharacter`, `updateCharacter`
  * @param {object} deps.Utils - the module's `Utils`
  * @param {object} [deps.ui] - Foundry `ui` (notifications)
  * @param {(doc: object) => object | null} [deps.resolveDoc]
@@ -261,18 +276,49 @@ export function createActorBackstoryPusher(deps = {}) {
       const projection = projections.get(archivistId);
       const retry = new AbortController();
       retries.set(archivistId, retry);
+      let conflict;
+      // The Actor can be edited, hidden or relinked while Archivist is checked.
+      const isCurrent = () =>
+        !retry.signal.aborted &&
+        isActiveWriter() &&
+        getLinkedId(latestDoc) === archivistId &&
+        readOutboundBackstory(latestDoc) === backstory;
+      const mayReplaceTheirs = async () => {
+        if (overwritten !== undefined) return isActiveWriter();
+        if (!isCurrent()) return false;
+        const status = await checkArchivistText(
+          { archivistApi, apiKey },
+          {
+            doc: latestDoc,
+            archivistId,
+            field: 'backstory',
+            text: backstory,
+            isCurrent,
+          }
+        );
+        conflict = BACKSTORY_CONFLICTS[status];
+        return (status === 'empty' || status === 'known') && isCurrent();
+      };
       let res;
       try {
         res = await archivistApi.updateCharacter(
           apiKey,
           archivistId,
           Utils.markMarkdownPayload({ backstory }),
-          { signal: retry.signal, shouldSend: isActiveWriter }
+          { signal: retry.signal, shouldSend: mayReplaceTheirs }
         );
       } finally {
         if (retries.get(archivistId) === retry) retries.delete(archivistId);
       }
-      if (!res?.success && !res?.cancelled) {
+      if (res?.success) {
+        await recordBaseline(latestDoc, archivistId, backstory);
+      } else if (conflict) {
+        ui?.notifications?.warn?.(
+          `${latestDoc.name}: the backstory was saved in Foundry only, because ${conflict}`,
+          { permanent: true }
+        );
+      } else if (!res?.cancelled) {
+        expectFailedText(latestDoc, archivistId, backstory);
         if (res?.isBackstoryTooLong) {
           ui?.notifications?.error?.(
             `Failed to sync ${latestDoc?.name || res.entityName || 'character'}: Backstory exceeds the maximum length of 20,000 characters. Please shorten the backstory and try again.`,
@@ -345,16 +391,20 @@ export function createActorBackstoryPusher(deps = {}) {
       // a push queued before the bulk run cannot fire after it ends.
       projections.set(archivistId, { text: texts?.projectedBackstory });
       cancel(archivistId);
+      expectTexts(doc, archivistId, texts ? [texts.projectedBackstory] : []);
     }
 
     const previous = exported.get(doc);
     track(doc);
     if (isMarked) return;
+    const next = exported.get(doc);
+    // Noted even while nothing may be sent, because a later edit will be.
+    if (typeof previous === 'string' && next !== previous)
+      expectTextBeforeEdit(doc, archivistId, previous);
     if (!settingsManager?.getApiKey?.()) return;
     if (!realtimeActive() || !isActiveWriter()) return;
     if (!hasChangedPath(changes, Utils.getActorBackstoryPath(doc))) return;
     // Foundry sends the whole field when only the notes around the block change.
-    const next = exported.get(doc);
     if (next === null) {
       cancel(archivistId);
       return;
