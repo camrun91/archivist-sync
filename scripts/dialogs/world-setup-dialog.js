@@ -3,6 +3,7 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { Utils } from '../modules/utils.js';
 import { AdapterRegistry } from '../modules/projection/adapter-registry.js';
+import { fillEmptyDescription } from '../modules/character-description.js';
 
 /**
  * World Setup Dialog - Step-by-step initialization process for new Foundry worlds
@@ -1484,6 +1485,23 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         }
         if (job.archivistId) {
           await setArchivistFlag(job.kind, doc, job.archivistId);
+          if (doc.documentName === 'Actor') {
+            const filled = await fillEmptyDescription(
+              { archivistApi, apiKey },
+              job.archivistId,
+              doc
+            );
+            if (filled?.success) {
+              this.syncStatus.logs.push(
+                `Sent the description of '${doc.name}' to Archivist, which had none`
+              );
+            } else if (filled?.isDescriptionTooLong) {
+              this.syncStatus.descriptionTooLongErrors.push({
+                name: doc.name,
+                type: job.kind,
+              });
+            }
+          }
           // Special case: linking an Archivist Location to a Foundry Scene
           if (job.kind === 'Location') {
             try {

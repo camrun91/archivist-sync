@@ -249,15 +249,15 @@ export class ArchivistApiService {
   /**
    * Internal fetch helper
    *
-   * `signal` and `shouldRetry` only prevent attempts that have not started. An
+   * `signal` and `shouldSend` only prevent attempts that have not started. An
    * attempt already sent always runs to its response, because aborting it would
    * hide whether the server applied it.
    * @param {string} apiKey
    * @param {string} path - path starting with '/'
    * @param {RequestInit & { rawResponse?: boolean, maxRetries?: number,
-   *   signal?: AbortSignal, shouldRetry?: () => boolean }} options
+   *   signal?: AbortSignal, shouldSend?: () => boolean | Promise<boolean> }} options
    *   signal: ends any wait and prevents further attempts;
-   *   shouldRetry: checked before each retry
+   *   shouldSend: checked right before every attempt, including the first
    * @returns {Promise<any>}
    * @throws {Error} with `isCancelled` set when either one stops the request
    */
@@ -268,7 +268,7 @@ export class ArchivistApiService {
       rawResponse = false,
       maxRetries = 10,
       signal,
-      shouldRetry = () => true,
+      shouldSend = () => true,
       ...options
     } = {}
   ) {
@@ -330,7 +330,7 @@ export class ArchivistApiService {
     const useKeepalive = isWrite && bodySize < 60000;
 
     while (attempt <= maxRetries) {
-      if (signal?.aborted || !shouldRetry()) {
+      if (signal?.aborted || !(await shouldSend())) {
         const error = new Error(`${method} ${path} was cancelled`);
         error.isCancelled = true;
         throw error;
@@ -770,10 +770,10 @@ export class ArchivistApiService {
    * @param {string} apiKey
    * @param {string} characterId
    * @param {object} payload
-   * @param {{ signal?: AbortSignal, shouldRetry?: () => boolean }} [retryOptions]
+   * @param {{ signal?: AbortSignal, shouldSend?: () => boolean | Promise<boolean> }} [sendOptions]
    *   see `_request`; a stopped update returns `{ success: false, cancelled: true }`
    */
-  async updateCharacter(apiKey, characterId, payload, retryOptions = {}) {
+  async updateCharacter(apiKey, characterId, payload, sendOptions = {}) {
     const entityName =
       payload?.character_name || payload?.name || 'Unknown Character';
     try {
@@ -784,7 +784,7 @@ export class ArchivistApiService {
         {
           method: 'PATCH',
           body: JSON.stringify(norm),
-          ...retryOptions,
+          ...sendOptions,
         }
       );
       return { success: true, data };

@@ -556,3 +556,18 @@ test('item descriptions use public text without reading GM or unidentified conte
   item.system.description = 'A silver compass.';
   assert.equal(Utils.readItemDescription(item), 'A silver compass.');
 });
+
+test('projection does not repeat a description that came from the same field', async () => {
+  const prevSystem = globalThis.game.system.id;
+  globalThis.game.system.id = 'dnd5e';
+  try {
+    const actor = pc({ value: '<p>Tall.</p>' });
+    const updates = recordUpdates(actor);
+    await SlotResolver.projectCharacter(actor, { description: 'Tall.' });
+    assert.deepEqual(updates[0].fields, {
+      value: mergeArchivistSection('', '<p>Tall.</p>'),
+    });
+  } finally {
+    globalThis.game.system.id = prevSystem;
+  }
+});

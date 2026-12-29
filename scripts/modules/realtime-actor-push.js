@@ -1,3 +1,4 @@
+import { fillEmptyDescription } from './character-description.js';
 import { CONFIG } from './config.js';
 import {
   archivistSectionField,
@@ -73,14 +74,93 @@ export function isActiveGM() {
   return !!user?.isGM && !!user.id && users?.activeGM?.id === user.id;
 }
 
+/** @returns {string|null} the Archivist character that a world Actor is linked to */
+function getLinkedCharacterId(doc, moduleId) {
+  // Token and compendium Actors can carry the same link as a world Actor.
+  if (doc?.isToken || doc?.pack) return null;
+  return doc?.getFlag?.(moduleId, 'archivistId') || null;
+}
+
+const isRealtimeActive = (settingsManager) =>
+  !!settingsManager?.isRealtimeSyncEnabled?.() &&
+  !settingsManager?.isRealtimeSyncSuppressed?.();
+
+/**
+ * Create the debounced handler that sends an edited Actor's description if
+ * Archivist has none. Archivist's AI maintains the description, which holds more
+ * than any Actor field, so an Actor edit must never replace it.
+ *
+ * @param {object} deps - as for `createActorBackstoryPusher`
+ */
+export function createEmptyDescriptionFiller(deps = {}) {
+  const {
+    settingsManager,
+    archivistApi,
+    Utils,
+    ui = globalThis.ui,
+    resolveDoc = defaultResolveDoc,
+    isActiveWriter = isActiveGM,
+    debounceMs = DEFAULT_ACTOR_PUSH_DEBOUNCE_MS,
+    moduleId = CONFIG.MODULE_ID,
+    setTimeout: schedule = globalThis.setTimeout,
+    clearTimeout: unschedule = globalThis.clearTimeout,
+  } = deps;
+  /** @type {Map<string, unknown>} */
+  const timers = new Map();
+
+  const canSend = () =>
+    isRealtimeActive(settingsManager) &&
+    isActiveWriter() &&
+    !!settingsManager.getApiKey?.();
+
+  async function fill(archivistId, doc) {
+    timers.delete(archivistId);
+    const actor = resolveDoc(doc);
+    if (!canSend() || getLinkedCharacterId(actor, moduleId) !== archivistId)
+      return;
+    try {
+      const res = await fillEmptyDescription(
+        { archivistApi, ui, apiKey: settingsManager.getApiKey() },
+        archivistId,
+        actor
+      );
+      if (res?.isDescriptionTooLong)
+        ui?.notifications?.error?.(
+          `Failed to sync ${actor.name}: Description exceeds the maximum length of 10,000 characters. Please shorten the description and try again.`,
+          { permanent: true }
+        );
+    } catch (e) {
+      console.warn('[RTS] updateActor description failed', e);
+    }
+  }
+
+  /**
+   * Handle a Foundry `updateActor` event.
+   * @param {object} doc - the updated Actor
+   * @param {object} changes - the update diff
+   */
+  function handleUpdate(doc, changes) {
+    const archivistId = getLinkedCharacterId(doc, moduleId);
+    if (!archivistId || hasProjectionOpMarker(changes, moduleId)) return;
+    const paths = Utils.getActorDescriptionReadPaths(doc);
+    if (!paths.some((path) => hasChangedPath(changes, path))) return;
+    unschedule(timers.get(archivistId));
+    timers.set(
+      archivistId,
+      schedule(() => fill(archivistId, doc), debounceMs)
+    );
+  }
+
+  return { handleUpdate };
+}
+
 /**
  * Create the debounced pusher behind the `updateActor` hook. It sends a PC's
- * backstory and nothing else: Archivist's AI maintains the description, which
- * holds more than any Actor field, so an Actor edit must never replace it.
+ * backstory and nothing else.
  *
  * @param {object} deps
  * @param {object} deps.settingsManager - `isRealtimeSyncEnabled`, `isRealtimeSyncSuppressed`, `getApiKey`
- * @param {object} deps.archivistApi - `updateCharacter(apiKey, id, payload, { signal, shouldRetry })`
+ * @param {object} deps.archivistApi - `updateCharacter(apiKey, id, payload, { signal, shouldSend })`
  * @param {object} deps.Utils - the module's `Utils`
  * @param {object} [deps.ui] - Foundry `ui` (notifications)
  * @param {(doc: object) => object | null} [deps.resolveDoc]
@@ -123,9 +203,7 @@ export function createActorBackstoryPusher(deps = {}) {
    */
   const retries = new Map();
 
-  const realtimeActive = () =>
-    !!settingsManager?.isRealtimeSyncEnabled?.() &&
-    !settingsManager?.isRealtimeSyncSuppressed?.();
+  const realtimeActive = () => isRealtimeActive(settingsManager);
 
   function cancel(archivistId) {
     const entry = pending.get(archivistId);
@@ -154,10 +232,8 @@ export function createActorBackstoryPusher(deps = {}) {
 
   /** @returns {string|null} the link of a world Actor that has a backstory */
   function getLinkedId(doc) {
-    // Token and compendium Actors can carry the same link as a world Actor.
-    if (doc?.isToken || doc?.pack) return null;
-    if (!Utils.getActorBackstoryPath(doc)) return null;
-    return doc?.getFlag?.(moduleId, 'archivistId') || null;
+    const archivistId = getLinkedCharacterId(doc, moduleId);
+    return archivistId && Utils.getActorBackstoryPath(doc) ? archivistId : null;
   }
 
   /**
@@ -191,7 +267,7 @@ export function createActorBackstoryPusher(deps = {}) {
           apiKey,
           archivistId,
           Utils.markMarkdownPayload({ backstory }),
-          { signal: retry.signal, shouldRetry: isActiveWriter }
+          { signal: retry.signal, shouldSend: isActiveWriter }
         );
       } finally {
         if (retries.get(archivistId) === retry) retries.delete(archivistId);

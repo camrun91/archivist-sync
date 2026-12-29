@@ -9,7 +9,7 @@ Foundry VTT v14 module to connect your world to the Archivist service. It provid
 - **Guided World Setup (Wizard)**: Validate API key, select an Archivist campaign, and import existing Archivist content (Characters, Items, Locations, Factions, and Recaps).
 - **Archivist Hub**: A consolidated hub window with tabs for PCs, NPCs, Items, Locations, Factions, and Recaps, including quick open, permission toggle, and a "Sync with Archivist" button.
 - **Ask Archivist Chat (Sidebar)**: A streaming RAG chat tab appears in the Foundry sidebar once the world is configured and initialized.
-- **Real‑Time Sync (enabled by default)**: When the campaign is linked and **Real-Time Sync** is on in Module Settings, the GM client mirrors CRUD on Archivist custom journal sheets (PC, NPC, Creature, Item, Location, Faction, Quest, Journal), Location parent changes, linked **Item** updates/deletes, and the Backstory of linked Pathfinder 2e and Starfinder 2e PCs. Actor edits never change an Archivist description. Foundry Actor create and delete hooks do not auto-create or delete Archivist Character records.
+- **Real‑Time Sync (enabled by default)**: When the campaign is linked and **Real-Time Sync** is on in Module Settings, the GM client mirrors CRUD on Archivist custom journal sheets (PC, NPC, Creature, Item, Location, Faction, Quest, Journal), Location parent changes, linked **Item** updates/deletes, and the Backstory of linked Pathfinder 2e and Starfinder 2e PCs. Actor edits fill in an empty Archivist description but never change an existing one. Foundry Actor create and delete hooks do not auto-create or delete Archivist Character records.
 - **Safe Markdown Handling**: HTML from Foundry is normalized to Markdown for API writes; Markdown from Archivist is converted to sanitized HTML when writing back to Foundry.
 - **Journal Sheets & Linking**: Custom journal sheets for Characters (PC/NPC), Items, Locations, Factions, and Recaps with drag‑and‑drop linking between sheets. Links are bidirectionally synchronized with Archivist. Location nesting is supported via parent/child and associative links. GM-only Notes tab on every sheet.
 - **Projection (optional)**: System‑agnostic projection of Archivist descriptions into the best-matched core Actor/Item/Scene description field using adapters and schema heuristics; when no compatible field exists, as on Pathfinder 2e and Starfinder 2e PCs, the Archivist journal sheet remains the source of truth (sidecar journals are not used).
@@ -97,7 +97,11 @@ Real-time sync is **enabled by default** and can be turned off under Module Sett
 - Update/Delete on linked Foundry **Items** (including description patches when a linked Item changes)
 - Archivist character descriptions: Archivist's AI maintains these, so the module
   protects them.
-  - An edit to a Foundry Actor never changes the description in Archivist.
+  - An edit to a Foundry Actor's description sends it to Archivist only if the
+    Archivist description is empty. An existing description never changes. For
+    Pathfinder 2e and Starfinder 2e, this sends a PC's visible biography fields
+    other than the Backstory, or an NPC's blurb and public notes.
+  - World Setup does the same when you link an Actor to an existing character.
   - An edit to the text of an Archivist character sheet updates the description
     only if Archivist still has the text that you started from, or has none.
     Otherwise the edit stays in Foundry and a warning tells you. Clearing the

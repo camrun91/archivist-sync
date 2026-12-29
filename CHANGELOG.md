@@ -17,9 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the edit. Earlier betas sent the Backstory as part of the description.
 
 ### Changed
-- Edits to a Foundry Actor no longer change its description in Archivist, in any
-  system. Earlier 2.3.0 betas sent them, which could replace text that Archivist's
-  AI wrote.
+- Edits to a Foundry Actor no longer change an existing description in Archivist,
+  in any system. Earlier 2.3.0 betas sent them, which could replace text that
+  Archivist's AI wrote. If the Archivist description is empty, an edit to the
+  Actor's description fills it in, and so does linking the Actor in World Setup.
 - Saving an Archivist character sheet sends the description only if you changed it
   and Archivist still has the text that you started from, or has none. Otherwise
   the edit stays in Foundry and a warning tells you. Clearing the sheet no longer
@@ -43,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and journal text is prepared for Archivist, including Markdown journal pages.
 
 ### Fixed
+- Importing a description that the Actor already has no longer shows it twice.
 - Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the
   same fields as Pathfinder 2e.
 - In PF2e and SF2e, party, hazard, loot, and vehicle Actors now use

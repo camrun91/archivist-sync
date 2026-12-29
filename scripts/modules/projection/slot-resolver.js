@@ -304,7 +304,7 @@ async function projectTexts(doc, { description, backstory }) {
     }
     if (description)
       update[slot.path] = slot.html
-        ? mergeArchivistSection(current, description.html)
+        ? mergeOnce(current, description.html)
         : mergeArchivistPlainSection(current, description.html);
   }
   const backstoryPath = Utils.getActorBackstoryPath(doc);

@@ -9,6 +9,7 @@ import {
 } from '../scripts/modules/projection/merge.js';
 import {
   createActorBackstoryPusher,
+  createEmptyDescriptionFiller,
   DEFAULT_ACTOR_PUSH_DEBOUNCE_MS,
   hasChangedPath,
   hasProjectionOpMarker,
@@ -825,7 +826,132 @@ test('hiding the backstory before a push sends nothing', async (t) => {
   assert.deepEqual(sent(), []);
 });
 
-test('systems without a backstory field send nothing for an Actor edit', async (t) => {
+/** Edit an Actor while Archivist holds `remote`, and return what was sent. */
+function setupFiller(t, systemId, type, details, remote) {
+  const archivist = { description: remote };
+  const { sync } = setupPf2e(t, systemId, type, details);
+  const sent = [];
+  const deps = {
+    settingsManager: {
+      isRealtimeSyncEnabled: () => sync.state.enabled,
+      isRealtimeSyncSuppressed: () => sync.state.suppressed,
+      getApiKey: () => sync.state.apiKey,
+    },
+    archivistApi: {
+      getCharacter: t.mock.fn(async () => ({
+        success: true,
+        data: { ...archivist },
+      })),
+      updateCharacter: async (_key, _id, payload, { shouldSend }) => {
+        if (!(await shouldSend())) return { success: false, cancelled: true };
+        sent.push({ ...payload });
+        archivist.description = payload.description;
+        return { success: true };
+      },
+    },
+    Utils,
+    ui: { notifications: { warn: sync.notify, error: sync.notify } },
+    isActiveWriter: () => sync.state.activeWriter,
+    setTimeout: (callback) => {
+      const timer = Symbol();
+      sync.timers.set(timer, { callback });
+      return timer;
+    },
+    clearTimeout: (timer) => sync.timers.delete(timer),
+  };
+  const filler = createEmptyDescriptionFiller(deps);
+  const { doc } = sync;
+  return {
+    doc,
+    sync,
+    checks: () => deps.archivistApi.getCharacter.mock.callCount(),
+    async edit(changes, { flush = true } = {}) {
+      for (const [key, value] of Object.entries(changes))
+        setValue(doc, key, value);
+      filler.handleUpdate(doc, changes);
+      if (flush) await sync.flush();
+      return sent.map((payload) => Object.fromEntries(Object.entries(payload)));
+    },
+  };
+}
+
+for (const [systemId, type, details, path, expected] of [
+  [
+    'pf2e',
+    'character',
+    { biography: { appearance: '', backstory: 'Mine.' } },
+    'system.details.biography.appearance',
+    '## Appearance\n\nTall.',
+  ],
+  [
+    'sf2e',
+    'npc',
+    { blurb: 'Captain.', publicNotes: '', privateNotes: 'Smuggler.' },
+    'system.details.publicNotes',
+    'Captain.\n\nTall.',
+  ],
+  [
+    'dnd5e',
+    'character',
+    { biography: { value: '' } },
+    'system.details.biography.value',
+    'Tall.',
+  ],
+]) {
+  test(`${systemId} ${type}: an edit fills an empty Archivist description`, async (t) => {
+    const { edit, sync } = setupFiller(t, systemId, type, details, '');
+    // Only description fields count.
+    assert.deepEqual(await edit({ 'system.hp': 5 }), []);
+    assert.equal(sync.timers.size, 0);
+    assert.deepEqual(await edit({ [path]: 'Tall.' }), [
+      { description: expected },
+    ]);
+    // Archivist has a description now, and its AI may be working on it.
+    assert.equal((await edit({ [path]: 'Short.' })).length, 1);
+    assert.equal(sync.notify.mock.callCount(), 0);
+  });
+
+  test(`${systemId} ${type}: an edit leaves an existing Archivist description alone`, async (t) => {
+    const { edit, sync } = setupFiller(t, systemId, type, details, 'AI lore');
+    assert.deepEqual(await edit({ [path]: 'Tall.' }), []);
+    assert.equal(sync.notify.mock.callCount(), 0);
+  });
+}
+
+test('an Actor edit does not check Archivist when it may not send', async (t) => {
+  const path = 'system.details.biography.value';
+  const details = { biography: { value: '' } };
+  const filler = setupFiller(t, 'dnd5e', 'character', details, '');
+  const { edit, doc, sync } = filler;
+  await edit({ [path]: '' });
+  await edit({ [path]: 'Projected', [`flags.${moduleId}.op`]: 'projection' });
+  for (const [key, off] of [
+    ['enabled', false],
+    ['suppressed', true],
+    ['apiKey', ''],
+    ['activeWriter', false],
+  ]) {
+    const on = sync.state[key];
+    sync.state[key] = off;
+    await edit({ [path]: 'Tall.' });
+    // The state can also change during the pause.
+    sync.state[key] = on;
+    await edit({ [path]: 'Tall.' }, { flush: false });
+    assert.equal(sync.timers.size, 1);
+    sync.state[key] = off;
+    await sync.flush();
+    sync.state[key] = on;
+  }
+  await edit({ [path]: 'Tall.' }, { flush: false });
+  doc.archivistId = null;
+  await sync.flush();
+  doc.archivistId = 'character-1';
+  doc.isToken = true;
+  assert.deepEqual(await edit({ [path]: 'Tall.' }), []);
+  assert.equal(filler.checks(), 0);
+});
+
+test('systems without a backstory field send no backstory for an Actor edit', async (t) => {
   const { edit, sent, sync } = setupPf2e(t, 'dnd5e', 'character', {
     biography: { value: 'Old bio.' },
   });

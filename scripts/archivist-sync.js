@@ -15,6 +15,7 @@ import { Utils } from './modules/utils.js';
 import { journalPageToMarkdown } from './modules/journal-links.js';
 import {
   createActorBackstoryPusher,
+  createEmptyDescriptionFiller,
   isActiveGM,
 } from './modules/realtime-actor-push.js';
 import {
@@ -1022,12 +1023,9 @@ function installRealtimeSyncListeners() {
 
   const toCharacterPayload = (actor) =>
     Utils.toApiCharacterPayload(actor, worldId);
-  const actorBackstoryPusher = createActorBackstoryPusher({
-    settingsManager,
-    archivistApi,
-    Utils,
-    ui,
-  });
+  const actorSyncDeps = { settingsManager, archivistApi, Utils, ui };
+  const actorBackstoryPusher = createActorBackstoryPusher(actorSyncDeps);
+  const emptyDescriptionFiller = createEmptyDescriptionFiller(actorSyncDeps);
   const toFactionPayload = (page) => {
     const name = page?.name || 'Faction';
     const html = Utils.extractPageHtml(page);
@@ -1196,6 +1194,7 @@ function installRealtimeSyncListeners() {
   globalThis.Hooks.on('updateActor', (doc, changes, options) => {
     try {
       actorBackstoryPusher.handleUpdate(doc, changes, options);
+      emptyDescriptionFiller.handleUpdate(doc, changes);
     } catch (e) {
       console.warn('[RTS] updateActor failed', e);
     }
