@@ -2503,7 +2503,9 @@ export class Utils {
       const fmt = Number(page?.text?.format ?? 0);
       const md = page?.text?.markdown;
       if (fmt === 2 && typeof md === 'string') return String(md);
-      return String(page?.text?.content || md || '');
+      // An HTML page can still hold old Markdown. Once its text is cleared, the
+      // content is an empty string and the old Markdown must not come back.
+      return String(page?.text?.content ?? md ?? '');
     }
     return '';
   }

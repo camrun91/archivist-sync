@@ -703,6 +703,30 @@ test('description: saving a Markdown sheet without an edit is no edit', async (t
   assert.deepEqual([archivist.received, archivist.warnings], [[], []]);
 });
 
+for (const refused of [false, true]) {
+  test(`description: clearing an imported sheet does not send its old Markdown${refused ? ' (after a 429)' : ''}`, async (t) => {
+    const { archivist, clients, type, project, openEditor } = await setupSheet(
+      t,
+      { text: 'v0', format: 2, remote: 'v0' }
+    );
+    if (refused) archivist.once('onPatch', 429);
+    await type('v1');
+    await archivist.settle(refused ? 0 : undefined);
+    archivist.remote.description = 'Newer lore';
+    await project();
+    // The import stores HTML and leaves the Markdown of the page as it was.
+    const { text } = clients[0].doc;
+    assert.deepEqual([text.format, text.markdown], [1, 'v1']);
+    const editor = await openEditor();
+    await editor.save('');
+    assert.equal(archivist.remote.description, 'Newer lore');
+    const { load, doc } = clients[0];
+    const { NPCPageSheetV2 } = await load('modules/sheets/page-sheet-v2.js');
+    assert.equal(NPCPageSheetV2.prototype._getInfoHtml.call({}, doc), '');
+    assert.deepEqual(archivist.warnings, []);
+  });
+}
+
 const hidden = '<section class="secret">Hidden.</section>';
 
 test('description: a secret on a Markdown sheet is no conflict', async (t) => {

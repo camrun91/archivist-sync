@@ -1448,7 +1448,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           return html;
         }
         // fmt === 1 or unknown: treat content as HTML if present
-        return String(content || md || '');
+        return String(content ?? md ?? '');
       }
       const entry = this.document;
       const pages = entry?.pages?.contents || [];
@@ -1475,7 +1475,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           );
           return html;
         }
-        return String(content || md || '');
+        return String(content ?? md ?? '');
       }
     } catch (e) {
       console.error('[Sheet] _getInfoHtml error:', e);
