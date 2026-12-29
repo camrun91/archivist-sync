@@ -145,6 +145,17 @@ function* leaves(changes, prefix = '') {
   }
 }
 
+/** Expand dot paths, as Foundry does before any hook sees an update. */
+function expand(changes) {
+  const expanded = {};
+  for (const [path, value] of leaves(changes)) {
+    const keys = path.split('.');
+    const leaf = keys.pop();
+    keys.reduce((parent, key) => (parent[key] ??= {}), expanded)[leaf] = value;
+  }
+  return expanded;
+}
+
 /** Apply an update like Foundry does, and return the difference it made. */
 function applyUpdate(data, changes) {
   const diff = {};
@@ -253,7 +264,8 @@ async function setupWorld(t, { archivist, stored, type, link, gms }) {
     clients[gm] = client;
   }
 
-  async function update(gm, changes, options = {}) {
+  async function update(gm, data, options = {}) {
+    const changes = expand(data);
     const shared = structuredClone(options);
     clients[gm].call(`preUpdate${type}`, clients[gm].doc, changes, shared);
     // The server has to answer before any client changes its copy.

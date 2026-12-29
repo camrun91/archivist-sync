@@ -200,6 +200,9 @@ export async function sendText(
     Utils.markMarkdownPayload({ ...fields, [field]: text }),
     { signal, shouldSend }
   );
+  // The document can have been linked to another character in the meantime.
+  const recordId = doc.getFlag?.(CONFIG.MODULE_ID, KNOWN_TEXTS_FLAG)?.id;
+  if (recordId && recordId !== archivistId) return { ...res, status };
   const sent = res.sent?.[field] ?? text;
   const known = knownTexts(doc, archivistId);
   if (res.success) {

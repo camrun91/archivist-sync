@@ -449,6 +449,113 @@ for (const status of [429, 'offline']) {
   });
 }
 
+test('description: a save after an import does not revive one that waits', async (t) => {
+  for (const [name, next, received] of [
+    ['a clear', '', ['v1']],
+    ['an edit that fails', 'Newest lore', ['v1', 'Newest lore']],
+  ]) {
+    await t.test(name, async (t) => {
+      const { archivist, type, project } = await setupSheet(t, {
+        text: 'v0',
+        remote: 'v0',
+      });
+      archivist.once('onPatch', 429);
+      await type('v1');
+      await archivist.settle(0);
+      archivist.remote.description = 'Newer lore';
+      await project();
+      archivist.onPatch = async () => 500;
+      await type(next);
+      await archivist.settle();
+      assert.deepEqual(archivist.received, received);
+      assert.equal(archivist.remote.description, 'Newer lore');
+    });
+  }
+});
+
+test('description: a save that waits stops when the sheet is cleared', async (t) => {
+  const { archivist, type, edit } = await setupSheet(t, {
+    text: 'v0',
+    remote: 'v0',
+  });
+  archivist.once('onPatch', 429);
+  await type('v1');
+  await archivist.settle(0);
+  await edit('');
+  assert.deepEqual(archivist.received, ['v1']);
+  assert.equal(archivist.remote.description, 'v0');
+  assert.deepEqual(archivist.warnings, []);
+});
+
+test('description: a save that waits goes on if only notation changed', async (t) => {
+  const { archivist, type, edit } = await setupSheet(t, {
+    text: 'v0',
+    remote: 'v0',
+  });
+  archivist.once('onPatch', 429);
+  await type('<p>v1</p>');
+  await archivist.settle(0);
+  await edit('<p><strong>v1</strong></p>');
+  assert.equal(archivist.remote.description, 'v1');
+  assert.deepEqual(archivist.warnings, []);
+});
+
+test('description: an import that only adds an image stops a save that waits', async (t) => {
+  const { archivist, type, project } = await setupSheet(t, {
+    text: 'v0',
+    remote: 'v0',
+  });
+  archivist.once('onPatch', 429);
+  await type('v1');
+  await archivist.settle(0);
+  archivist.remote.description = `v1\n\n${image}`;
+  await project();
+  await archivist.settle();
+  assert.equal(archivist.remote.description, `v1\n\n${image}`);
+});
+
+test('description: two imports at the same time are both not sent back', async (t) => {
+  const { archivist, project } = await setupSheet(t, {
+    text: 'v0',
+    remote: `One\n\n${image}`,
+    gms: 2,
+  });
+  await project(1);
+  archivist.remote.description = `Two\n\n${image}`;
+  await project(1);
+  await archivist.settle();
+  assert.deepEqual([archivist.received, archivist.warnings], [[], []]);
+});
+
+test('backstory: a slow PATCH leaves the record of a new link alone', async (t) => {
+  const pc = await setupPc(t, {
+    backstory: 'One',
+    remote: 'One',
+    others: { 'character-2': { backstory: 'Two' } },
+  });
+  const { archivist, clients, type, edit } = pc;
+  archivist.once('onPatch', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    return 200;
+  });
+  await type('One!');
+  await archivist.settle(3);
+  await pc.link('character-2');
+  const { doc, load, run } = clients[0];
+  const { projectCharacter } = await load(
+    'modules/projection/slot-resolver.js'
+  );
+  const theirs = `Two\n\n${image}`;
+  archivist.characters['character-2'].backstory = theirs;
+  await run(() =>
+    projectCharacter(doc, { id: 'character-2', backstory: theirs })
+  );
+  await archivist.settle();
+  await edit('Three');
+  assert.equal(archivist.characters['character-2'].backstory, 'Three');
+  assert.deepEqual(archivist.warnings, []);
+});
+
 test('description: a save that waits for another one never replaces an import', async (t) => {
   const { archivist, type, edit, project } = await setupSheet(t, {
     text: 'v0',
@@ -518,8 +625,10 @@ test('description: the name is sent with an edit in the sheet', async (t) => {
   });
   const editor = await openEditor(1);
   await editor.save('v1');
-  assert.deepEqual(archivist.received, ['v1']);
+  // The editing client and the active GM's client can both send it.
+  assert.deepEqual([...new Set(archivist.received)], ['v1']);
   assert.deepEqual(archivist.names, ['Elowen']);
+  assert.deepEqual(archivist.warnings, []);
 });
 
 test('description: a sheet that is linked to another character starts again', async (t) => {

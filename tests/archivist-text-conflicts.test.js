@@ -589,10 +589,21 @@ test('description: two overlapping saves both reach Archivist in order', async (
     return 200;
   };
   save('v1');
+  while (!archivist.received.length) await setImmediate();
+  assert.equal(archivist.remote.description, 'v0');
   save('v2');
   await archivist.settle();
   assert.deepEqual(archivist.received, ['v1', 'v2']);
   assert.equal(archivist.remote.description, 'v2');
+  assert.deepEqual(archivist.warnings, []);
+});
+
+test('description: of two quick saves, only the last one is sent', async (t) => {
+  const { save, archivist } = setupSheet(t, { text: 'v0', remote: 'v0' });
+  save('v1');
+  save('v2');
+  await archivist.settle();
+  assert.deepEqual(archivist.received, ['v2']);
   assert.deepEqual(archivist.warnings, []);
 });
 

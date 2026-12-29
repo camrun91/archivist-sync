@@ -6,6 +6,7 @@ import {
   sendText,
   toKnownText,
 } from './archivist-text.js';
+import { CONFIG } from './config.js';
 import { Utils } from './utils.js';
 
 const CHARACTER_SHEETS = new Set(['pc', 'npc', 'creature', 'character']);
@@ -15,8 +16,9 @@ export const isCharacterSheet = (sheetType) =>
 
 /**
  * The module flags for the text page of a sheet that gets a description from
- * Archivist. A later edit may then replace it, and `op` keeps the other GMs'
- * clients from sending it back.
+ * Archivist. A later edit may then replace it. `op` is new for every import: it
+ * keeps the other GMs' clients from sending the text back, and stops saves that
+ * still wait.
  * @param {string} sheetType
  * @param {string} archivistId
  * @param {string} description - Markdown, as Archivist stores it
@@ -26,7 +28,7 @@ export function sheetTextFlags(sheetType, archivistId, description) {
   if (!isCharacterSheet(sheetType)) return undefined;
   return {
     [KNOWN_TEXTS_FLAG]: toKnownText(archivistId, description),
-    op: Date.now(),
+    op: foundry.utils?.randomID?.() || Math.random().toString(36).slice(2),
   };
 }
 
@@ -54,12 +56,11 @@ function runInTurn(archivistId, save) {
   return run;
 }
 
-/**
- * What each page held at its latest save. Any other text came from Archivist,
- * and a save that still waits must not replace it.
- * @type {WeakMap<object, string>}
- */
-const savedTexts = new WeakMap();
+/** The sheet's editor drops the notation of a Markdown page, which is no edit. */
+const isEdit = (before, after) =>
+  !plainForms(before).includes(Utils.normalizeText(after));
+
+const latestImport = (page) => page?.getFlag?.(CONFIG.MODULE_ID, 'op');
 
 /**
  * Save an edit made on an Archivist character sheet. Archivist's AI also writes
@@ -86,10 +87,9 @@ export function saveCharacterDescription(
   { before, after, name, page, fields = {} }
 ) {
   const doc = page ?? {};
-  // The sheet's editor drops the notation of a Markdown page, which is no edit.
-  const isChanged = !plainForms(before).includes(Utils.normalizeText(after));
+  const isChanged = isEdit(before, after);
+  const importBefore = latestImport(page);
   noteTextBeforeEdit(doc, archivistId, before);
-  savedTexts.set(doc, Utils.extractPageHtml(page));
 
   return runInTurn(archivistId, async () => {
     await recordTextBeforeEdit(doc, archivistId);
@@ -102,7 +102,11 @@ export function saveCharacterDescription(
           field: 'description',
           text: after,
           fields,
-          isCurrent: () => savedTexts.get(doc) === Utils.extractPageHtml(page),
+          // A later import or edit of the page replaces this one.
+          isCurrent: () =>
+            !page ||
+            (latestImport(page) === importBefore &&
+              !isEdit(after, Utils.toMarkdownForPage(page))),
           isFill: !isChanged,
         }
       );
