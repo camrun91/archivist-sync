@@ -7,6 +7,7 @@ import {
   setLocationParent,
 } from '../../modules/links/helpers.js';
 import { Utils } from '../../modules/utils.js';
+import { saveCharacterDescription } from '../character-description.js';
 import {
   journalHtmlToMarkdown,
   journalLinkTokens,
@@ -22,6 +23,18 @@ function resolveFoundryItemRef(ref) {
   } catch (_) {
     return null;
   }
+}
+
+/** Store the editor's HTML on a page, in the page's own format. */
+async function saveEditorHtml(page, html) {
+  const isMarkdown = Number(page?.text?.format ?? 0) === 2;
+  // Markdown would show an unrevealed secret as normal text.
+  if (isMarkdown && Utils.stripUnrevealedSecrets(html) === html)
+    await page.update({
+      'text.markdown': Utils.toMarkdownIfHtml(html),
+      'text.format': 2,
+    });
+  else await page.update({ 'text.content': html, 'text.format': 1 });
 }
 
 const V2 = foundry.applications.api;
@@ -608,16 +621,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
               const value = Array.isArray(editor.value)
                 ? editor.value[0]
                 : editor.value;
-              const fmt = Number(page?.text?.format ?? 0);
-              if (fmt === 2) {
-                const md = Utils.toMarkdownIfHtml(String(value || ''), {
-                  keepSecrets: true,
-                });
-                await page.update({ 'text.markdown': md, 'text.format': 2 });
-              } else {
-                const html = String(value || '');
-                await page.update({ 'text.content': html, 'text.format': 1 });
-              }
+              await saveEditorHtml(page, String(value || ''));
               // keep editor open by default
               this.render(false);
             } catch (e) {
@@ -866,6 +870,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       } catch (_) {}
       this._editMode = true;
       this._editingInfo = true;
+      // The editor can save the page before the edit is committed.
+      this._textBeforeEdit = Utils.toMarkdownForPage(this._getInfoPage());
       console.log('[Archivist V2 Sheet] Edit mode enabled, calling render...');
       await this.render({ force: true });
       console.log('[Archivist V2 Sheet] Render complete (edit mode ON)');
@@ -888,6 +894,25 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       await this.render({ force: true });
       console.log('[Archivist V2 Sheet] Render complete (edit mode OFF)');
     }
+  }
+
+  /** The primary text page for the Info tab. */
+  _getInfoPage() {
+    const pages = this.document?.pages?.contents || [];
+    const sheetType = this._getArchivistFlags().sheetType || 'entry';
+    return (
+      pages.find((p) => {
+        try {
+          const pFlags = p.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
+          return pFlags.sheetType === sheetType;
+        } catch (_) {
+          return false;
+        }
+      }) ||
+      pages.find((p) => p.type === 'text') ||
+      pages[0] ||
+      null
+    );
   }
 
   /**
@@ -922,20 +947,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       }
     } catch (_) {}
 
-    // Resolve the primary text page for the Info tab
-    const pages = entry?.pages?.contents || [];
-    const infoPage =
-      pages.find((p) => {
-        try {
-          const pFlags = p.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
-          return pFlags.sheetType === (flags.sheetType || 'entry');
-        } catch (_) {
-          return false;
-        }
-      }) ||
-      pages.find((p) => p.type === 'text') ||
-      pages[0] ||
-      null;
+    const infoPage = this._getInfoPage();
 
     // Pull current editor content (unsaved) and update local page
     let html = '';
@@ -973,19 +985,8 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
       }
       if (infoPage && htmlRead) {
         if (sheetType === 'journal') html = journalLinkTokens(html);
-        const fmt = Number(infoPage?.text?.format ?? 0);
         console.log('[Archivist V2 Sheet] Updating page content');
-        if (fmt === 2) {
-          const md = Utils.toMarkdownIfHtml(String(html || ''), {
-            keepSecrets: true,
-          });
-          await infoPage.update({ 'text.markdown': md, 'text.format': 2 });
-        } else {
-          await infoPage.update({
-            'text.content': String(html || ''),
-            'text.format': 1,
-          });
-        }
+        await saveEditorHtml(infoPage, html);
       }
     } catch (e) {
       console.warn(
@@ -1052,10 +1053,17 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
         sheetType === 'character'
       ) {
         console.log('[Archivist V2 Sheet] Syncing Character to API');
-        result = await archivistApi.updateCharacter(apiKey, archivistId, {
-          character_name: nameNow,
-          description: html || undefined,
-        });
+        result = await saveCharacterDescription(
+          { archivistApi, apiKey },
+          archivistId,
+          {
+            before: this._textBeforeEdit ?? '',
+            after: Utils.toMarkdownForPage(infoPage),
+            name: nameNow,
+            page: infoPage,
+            fields: { character_name: nameNow },
+          }
+        );
         if (!result.success && result.isDescriptionTooLong) {
           ui.notifications?.error?.(
             `Failed to save ${result.entityName || nameNow}: Description exceeds the maximum length of 10,000 characters. Please shorten the description and try again.`,
@@ -1440,7 +1448,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           return html;
         }
         // fmt === 1 or unknown: treat content as HTML if present
-        return String(content || md || '');
+        return String(content ?? md ?? '');
       }
       const entry = this.document;
       const pages = entry?.pages?.contents || [];
@@ -1467,7 +1475,7 @@ class ArchivistBasePageSheetV2 extends V2.HandlebarsApplicationMixin(
           );
           return html;
         }
-        return String(content || md || '');
+        return String(content ?? md ?? '');
       }
     } catch (e) {
       console.error('[Sheet] _getInfoHtml error:', e);

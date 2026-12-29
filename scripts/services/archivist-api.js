@@ -87,7 +87,7 @@ export class ArchivistApiService {
 
   /**
    * Normalize payload text fields to Markdown and optionally strip leading image.
-   * - Converts known text fields that can contain rich text (description, summary)
+   * - Converts known text fields that can contain rich text (description, backstory, summary)
    * - Optionally removes leading image for faction/location descriptions
    * @param {object} payload
    * @param {{ stripImageFromDescription?: boolean }} opts
@@ -103,6 +103,9 @@ export class ArchivistApiService {
       if (opts.stripImageFromDescription) {
         p.description = this._stripLeadingImage(p.description);
       }
+    }
+    if ('backstory' in p) {
+      p.backstory = this._sanitizeText(p.backstory, text);
     }
     if ('summary' in p) {
       p.summary = this._sanitizeText(p.summary, text);
@@ -246,15 +249,15 @@ export class ArchivistApiService {
   /**
    * Internal fetch helper
    *
-   * `signal` and `shouldRetry` only prevent attempts that have not started. An
+   * `signal` and `shouldSend` only prevent attempts that have not started. An
    * attempt already sent always runs to its response, because aborting it would
    * hide whether the server applied it.
    * @param {string} apiKey
    * @param {string} path - path starting with '/'
    * @param {RequestInit & { rawResponse?: boolean, maxRetries?: number,
-   *   signal?: AbortSignal, shouldRetry?: () => boolean }} options
+   *   signal?: AbortSignal, shouldSend?: () => boolean | Promise<boolean> }} options
    *   signal: ends any wait and prevents further attempts;
-   *   shouldRetry: checked before each retry
+   *   shouldSend: checked right before every attempt, including the first
    * @returns {Promise<any>}
    * @throws {Error} with `isCancelled` set when either one stops the request
    */
@@ -265,7 +268,7 @@ export class ArchivistApiService {
       rawResponse = false,
       maxRetries = 10,
       signal,
-      shouldRetry = () => true,
+      shouldSend = () => true,
       ...options
     } = {}
   ) {
@@ -327,7 +330,8 @@ export class ArchivistApiService {
     const useKeepalive = isWrite && bodySize < 60000;
 
     while (attempt <= maxRetries) {
-      if (signal?.aborted || !shouldRetry()) {
+      // `shouldSend` can take a while, so the signal is tested again after it.
+      if (signal?.aborted || !(await shouldSend()) || signal?.aborted) {
         const error = new Error(`${method} ${path} was cancelled`);
         error.isCancelled = true;
         throw error;
@@ -460,14 +464,28 @@ export class ArchivistApiService {
 
       // Check for description length validation error (422)
       if (response.status === 422) {
+        // Schema limits are reported per field, as a list.
+        const tooLongField = Array.isArray(detail)
+          ? detail.find((e) => e?.type === 'string_too_long')?.loc?.at(-1)
+          : null;
+        if (tooLongField === 'backstory') {
+          const error = new Error(
+            `Backstory exceeds maximum length (20,000 characters)`
+          );
+          error.status = 422;
+          error.isBackstoryTooLong = true;
+          error.detail = errorData;
+          throw error;
+        }
         const detailStr = String(detail).toLowerCase();
         const isDescriptionTooLong =
-          detailStr.includes('description') &&
-          (detailStr.includes('too long') ||
-            detailStr.includes('exceeds') ||
-            detailStr.includes('maximum') ||
-            detailStr.includes('10000') ||
-            detailStr.includes('10,000'));
+          tooLongField === 'description' ||
+          (detailStr.includes('description') &&
+            (detailStr.includes('too long') ||
+              detailStr.includes('exceeds') ||
+              detailStr.includes('maximum') ||
+              detailStr.includes('10000') ||
+              detailStr.includes('10,000')));
 
         if (isDescriptionTooLong) {
           const error = new Error(
@@ -719,8 +737,32 @@ export class ArchivistApiService {
         message: error.message || 'Failed to create character',
         retryable: isRateLimited || isNetworkError,
         isDescriptionTooLong,
+        isBackstoryTooLong: error.isBackstoryTooLong === true,
         entityName,
         entityType: 'Character',
+      };
+    }
+  }
+
+  /**
+   * Fetch one character
+   * @param {string} apiKey
+   * @param {string} characterId
+   * @returns {Promise<{ success: boolean, data?: object, message?: string }>}
+   */
+  async getCharacter(apiKey, characterId) {
+    try {
+      const data = await this._request(
+        apiKey,
+        `/characters/${encodeURIComponent(characterId)}`,
+        { method: 'GET' }
+      );
+      return { success: true, data };
+    } catch (error) {
+      console.error(`${CONFIG.MODULE_TITLE} | Failed to get character:`, error);
+      return {
+        success: false,
+        message: error.message || 'Failed to get character',
       };
     }
   }
@@ -730,27 +772,33 @@ export class ArchivistApiService {
    * @param {string} apiKey
    * @param {string} characterId
    * @param {object} payload
-   * @param {{ signal?: AbortSignal, shouldRetry?: () => boolean }} [retryOptions]
+   * @param {{ signal?: AbortSignal, shouldSend?: () => boolean | Promise<boolean> }} [sendOptions]
    *   see `_request`; a stopped update returns `{ success: false, cancelled: true }`
+   * @returns {Promise<object>} the result, with the fields it is for as `sent`
    */
-  async updateCharacter(apiKey, characterId, payload, retryOptions = {}) {
+  async updateCharacter(apiKey, characterId, payload, sendOptions = {}) {
     const entityName =
       payload?.character_name || payload?.name || 'Unknown Character';
+    const norm = this._normalizePayload(payload);
     try {
-      const norm = this._normalizePayload(payload);
       const data = await this._request(
         apiKey,
         `/characters/${encodeURIComponent(characterId)}`,
         {
           method: 'PATCH',
           body: JSON.stringify(norm),
-          ...retryOptions,
+          ...sendOptions,
         }
       );
-      return { success: true, data };
+      return { success: true, data, sent: norm };
     } catch (error) {
       if (error.isCancelled)
-        return { success: false, cancelled: true, message: error.message };
+        return {
+          success: false,
+          cancelled: true,
+          message: error.message,
+          sent: norm,
+        };
       const isDescriptionTooLong = error.isDescriptionTooLong === true;
       console.error(`${CONFIG.MODULE_TITLE} | Failed to update character:`, {
         error: error.message,
@@ -761,8 +809,10 @@ export class ArchivistApiService {
         success: false,
         message: error.message || 'Failed to update character',
         isDescriptionTooLong,
+        isBackstoryTooLong: error.isBackstoryTooLong === true,
         entityName,
         entityType: 'Character',
+        sent: norm,
       };
     }
   }

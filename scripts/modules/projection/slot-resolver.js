@@ -1,10 +1,17 @@
 import { AdapterRegistry } from './adapter-registry.js';
 import {
+  extractArchivistSection,
   hasArchivistSection,
   mergeArchivistPlainSection,
   mergeArchivistSection,
   removeArchivistSection,
+  toArchivistBlock,
 } from './merge.js';
+import {
+  isSameAsTheirs,
+  KNOWN_TEXTS_FLAG,
+  toKnownText,
+} from '../archivist-text.js';
 import { CONFIG } from '../config.js';
 import { Utils } from '../utils.js';
 
@@ -17,13 +24,10 @@ function defaultHeuristics() {
 }
 
 const PF2E_FAMILY_SYSTEMS = new Set(['pf2e', 'sf2e']);
-const PF2E_NPC_SLOT = 'system.details.privateNotes';
-// Where 2.2.1 projected NPC descriptions.
-const PF2E_NPC_LEGACY_SLOT = 'system.details.publicNotes';
 // Where Archivist text lands for each PF2e-family actor type.
+const PF2E_NPC_LEGACY_SLOT = 'system.details.publicNotes'; // Up to 2.2.1.
 const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
-  ['npc', PF2E_NPC_SLOT],
-  ['character', 'system.details.biography.backstory'],
+  ['npc', 'system.details.privateNotes'],
   ['party', 'system.details.description'],
   ['hazard', 'system.details.description'],
   ['loot', 'system.details.description'],
@@ -31,9 +35,9 @@ const PF2E_ACTOR_DYNAMIC_SLOTS = new Map([
 ]);
 
 // Leaf field names we are willing to project prose into when a candidate is
-// discovered by schema probing.
+// discovered by schema probing. Appearance is left out: it is the player's own.
 const PROSE_LEAF_ALLOW =
-  /^(description|biography|bio|background|backstory|notes|publicNotes|appearance|summary|value|public)$/i;
+  /^(description|biography|bio|background|backstory|notes|publicNotes|summary|value|public)$/i;
 // Generic leaves that are only prose when nested in a known container.
 // `system.value` / `system.public` are often mechanical (price, quantity) and
 // must not be treated as a sheet description just because Array#every is true
@@ -214,6 +218,11 @@ export async function pickDescriptionSlot(doc, { silent = false } = {}) {
       });
     }
 
+    // PF2e PCs only have fields that the player writes. The full description
+    // stays on the Archivist sheet.
+    if (PF2E_FAMILY_SYSTEMS.has(systemId) && actorType === 'character')
+      return { kind: 'none' };
+
     // Dynamic front-of-queue candidates when we can infer subtype
     /** @type {{ path: string, weight: number, html?: boolean }[]} */
     let dynamic = [];
@@ -251,60 +260,151 @@ export async function pickDescriptionSlot(doc, { silent = false } = {}) {
   }
 }
 
-/**
- * Project Archivist HTML into the selected slot. Adds loop-guard flag.
- * @param {ClientDocument} doc
- * @param {string} archivistHtml
- * @param {string} [archivistMarkdown] - the text as stored in Archivist, which
- *   live sync restores if an older outgoing edit overwrites it
- */
-export async function projectDescription(
-  doc,
-  archivistHtml,
-  archivistMarkdown = Utils.toMarkdownIfHtml(archivistHtml)
-) {
-  const slot = await pickDescriptionSlot(doc);
-  const ts = Date.now();
-  const op = foundry.utils?.randomID?.() || Math.random().toString(36).slice(2);
-  if (slot.kind !== 'field') return { target: 'none' };
-  const unidentifiedItem =
-    doc?.documentName === 'Item' &&
-    (doc?.isIdentified === false ||
-      String(
-        doc?.system?.identification?.status ??
-          doc?._source?.system?.identification?.status ??
-          ''
-      ).toLowerCase() === 'unidentified');
-  const current = unidentifiedItem
-    ? String(
-        doc._source
-          ? foundry.utils.getProperty(doc._source, slot.path) ?? ''
-          : ''
-      )
-    : String(foundry.utils.getProperty(doc, slot.path) ?? '');
-  const next = slot.html
-    ? mergeArchivistSection(current, String(archivistHtml ?? ''))
-    : mergeArchivistPlainSection(current, archivistHtml);
-  const update = {
-    [slot.path]: next,
-    [`flags.${CONFIG.MODULE_ID}.op`]: op,
-    [`flags.${CONFIG.MODULE_ID}.lastProjectionAt`]: ts,
-  };
-  if (slot.path === PF2E_NPC_SLOT) {
-    const publicNotes = foundry.utils.getProperty(doc, PF2E_NPC_LEGACY_SLOT);
-    if (hasArchivistSection(publicNotes))
-      update[PF2E_NPC_LEGACY_SLOT] = removeArchivistSection(publicNotes);
-  }
-  console.log('[Projection] Updating doc field with Archivist content', {
-    path: slot.path,
-    html: slot.html,
-    length: String(next).length,
-  });
-  await doc.update(update, {
-    render: false,
-    [CONFIG.MODULE_ID]: { projectedDescription: archivistMarkdown },
-  });
-  return { target: 'field', path: slot.path };
+/** The field as stored: an unidentified Item shows other text in its place. */
+function readStoredField(doc, path) {
+  const isUnidentified =
+    doc?.documentName === 'Item' && Utils.isUnidentifiedItem(doc);
+  const source = isUnidentified ? (doc._source ?? {}) : doc;
+  return String(foundry.utils.getProperty(source, path) ?? '');
 }
 
-export const SlotResolver = { pickDescriptionSlot, projectDescription };
+/** Merge a block into a field, without repeating text the field already has. */
+function mergeOnce(
+  current,
+  html,
+  { field, isRepeated = Utils.isSameText(current, html) } = {}
+) {
+  return !hasArchivistSection(current) && isRepeated
+    ? toArchivistBlock(current, field)
+    : mergeArchivistSection(current, html, field);
+}
+
+/** @returns {boolean} whether 2.2.1 left Archivist text in an NPC's public notes */
+function hasLegacyDescription(actor) {
+  return (
+    PF2E_FAMILY_SYSTEMS.has(Utils.getSystemId()) &&
+    String(actor?.type || '').toLowerCase() === 'npc' &&
+    hasArchivistSection(foundry.utils.getProperty(actor, PF2E_NPC_LEGACY_SLOT))
+  );
+}
+
+/**
+ * Write Archivist text into the fields that show it, in one update. It only
+ * adds or replaces an Archivist block, so other text in the field stays. An NPC
+ * description in public notes moves to the slot, unless newer text replaces it.
+ * @param {ClientDocument} doc
+ * @param {object} texts - `html` to store, and `markdown` as Archivist stores
+ *   it, which live sync restores if an older outgoing edit overwrites it
+ * @param {{ html: string, markdown?: string }} [texts.description]
+ * @param {{ html: string, markdown: string }} [texts.backstory] - ignored when
+ *   the Actor has no backstory field
+ * @param {string} [texts.archivistId] - the character that the texts are from
+ * @returns {Promise<{ target: 'field', path: string } | { target: 'none' }>}
+ */
+async function projectTexts(doc, { description, backstory, archivistId }) {
+  const update = {};
+  const slot = await pickDescriptionSlot(doc);
+  if (slot.kind === 'field') {
+    const current = readStoredField(doc, slot.path);
+    if (hasLegacyDescription(doc)) {
+      const legacy = readStoredField(doc, PF2E_NPC_LEGACY_SLOT);
+      update[PF2E_NPC_LEGACY_SLOT] = removeArchivistSection(legacy);
+      if (!description && !hasArchivistSection(current))
+        update[slot.path] = mergeOnce(current, extractArchivistSection(legacy));
+    }
+    if (description)
+      update[slot.path] = slot.html
+        ? mergeOnce(current, description.html)
+        : mergeArchivistPlainSection(current, description.html);
+  }
+  const backstoryPath = Utils.getActorBackstoryPath(doc);
+  const options = {};
+  if (backstory && backstoryPath) {
+    const current = readStoredField(doc, backstoryPath);
+    update[backstoryPath] = mergeOnce(current, backstory.html, {
+      field: 'backstory',
+      isRepeated: isSameAsTheirs(backstory.markdown, current),
+    });
+    options.projectedBackstory = backstory.markdown;
+    if (archivistId)
+      update[`flags.${CONFIG.MODULE_ID}.${KNOWN_TEXTS_FLAG}`] = toKnownText(
+        archivistId,
+        backstory.markdown
+      );
+  }
+  const paths = Object.keys(update);
+  if (!paths.length) return { target: 'none' };
+
+  console.log('[Projection] Updating doc fields with Archivist content', {
+    paths,
+  });
+  update[`flags.${CONFIG.MODULE_ID}.op`] =
+    foundry.utils?.randomID?.() || Math.random().toString(36).slice(2);
+  update[`flags.${CONFIG.MODULE_ID}.lastProjectionAt`] = Date.now();
+  await doc.update(update, { render: false, [CONFIG.MODULE_ID]: options });
+  return { target: 'field', path: slot.path ?? backstoryPath };
+}
+
+/**
+ * Project an Archivist description into the document's description slot.
+ * @param {ClientDocument} doc
+ * @param {string} archivistHtml
+ */
+export async function projectDescription(doc, archivistHtml) {
+  return projectTexts(doc, {
+    description: { html: String(archivistHtml ?? '') },
+  });
+}
+
+/**
+ * Project an Archivist character onto its Actor. Fields that are empty in
+ * Archivist leave the Actor as it is.
+ * @param {Actor} actor
+ * @param {{ id?: string, description?: string, backstory?: string }} character
+ */
+export async function projectCharacter(actor, character) {
+  const toText = (value) => {
+    const markdown = String(value || '');
+    return markdown
+      ? { html: Utils.markdownToStoredHtml(markdown), markdown }
+      : undefined;
+  };
+  const description = toText(character?.description);
+  const backstory = toText(character?.backstory);
+  if (!description && !backstory) return { target: 'none' };
+  // World Setup projects some characters before it links them.
+  const archivistId =
+    character.id ?? actor.getFlag?.(CONFIG.MODULE_ID, 'archivistId');
+  return projectTexts(actor, { description, backstory, archivistId });
+}
+
+/**
+ * Move Archivist descriptions that 2.2.1 put in NPC public notes to private
+ * notes. This sends nothing to Archivist.
+ * @param {Iterable<Actor>} actors
+ * @returns {Promise<string[]>} the names of the Actors that changed
+ */
+export async function migrateLegacyDescriptions(actors) {
+  const moved = [];
+  for (const actor of actors ?? []) {
+    try {
+      if (!actor.getFlag(CONFIG.MODULE_ID, 'archivistId')) continue;
+      if (!hasLegacyDescription(actor)) continue;
+      const { target } = await projectTexts(actor, {});
+      if (target === 'field') moved.push(actor.name);
+    } catch (e) {
+      console.warn(
+        '[Projection] Could not move the description of',
+        actor?.name,
+        e
+      );
+    }
+  }
+  return moved;
+}
+
+export const SlotResolver = {
+  pickDescriptionSlot,
+  projectDescription,
+  projectCharacter,
+};

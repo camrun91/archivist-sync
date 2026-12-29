@@ -8,12 +8,21 @@
 
 // Import all module components
 import { CONFIG } from './modules/config.js';
+import { noteTextBeforeEdit } from './modules/archivist-text.js';
 import { settingsManager } from './modules/settings-manager.js';
 import { registerMapSceneSync } from './modules/map-scene-sync.js';
 import { archivistApi } from './services/archivist-api.js';
 import { Utils } from './modules/utils.js';
 import { journalPageToMarkdown } from './modules/journal-links.js';
-import { createActorDescriptionPusher } from './modules/realtime-actor-push.js';
+import {
+  createActorBackstoryPusher,
+  createEmptyDescriptionFiller,
+  isActiveGM,
+} from './modules/realtime-actor-push.js';
+import {
+  isCharacterSheet,
+  saveCharacterDescription,
+} from './modules/character-description.js';
 import { linkIndexer } from './modules/links/indexer.js';
 import { AskChatWindow } from './dialogs/ask-chat-window.js';
 import { ensureChatSlot } from './sidebar/ask-chat-tab.js';
@@ -403,6 +412,25 @@ Hooks.once('ready', async function () {
     linkIndexer.buildFromWorld();
   } catch (e) {
     console.warn('[Archivist Sync] Link index build failed', e);
+  }
+
+  // One GM moves NPC descriptions that 2.2.1 put in public notes.
+  if (isActiveGM()) {
+    try {
+      const { migrateLegacyDescriptions } = await import(
+        './modules/projection/slot-resolver.js'
+      );
+      const moved = await migrateLegacyDescriptions(game.actors);
+      if (moved.length) {
+        console.log('[Archivist Sync] Moved Archivist descriptions on', moved);
+        ui.notifications?.info?.(
+          `Archivist Sync moved the Archivist description on ${moved.length} NPC(s) from public notes to private notes. Nothing was sent to Archivist.`,
+          { permanent: true }
+        );
+      }
+    } catch (e) {
+      console.warn('[Archivist Sync] Description migration failed', e);
+    }
   }
 
   // Install Real-Time Sync listeners (CRUD) if enabled and world is selected
@@ -995,12 +1023,9 @@ function installRealtimeSyncListeners() {
 
   const toCharacterPayload = (actor) =>
     Utils.toApiCharacterPayload(actor, worldId);
-  const actorDescriptionPusher = createActorDescriptionPusher({
-    settingsManager,
-    archivistApi,
-    Utils,
-    ui,
-  });
+  const actorSyncDeps = { settingsManager, archivistApi, Utils, ui };
+  const actorBackstoryPusher = createActorBackstoryPusher(actorSyncDeps);
+  const emptyDescriptionFiller = createEmptyDescriptionFiller(actorSyncDeps);
   const toFactionPayload = (page) => {
     const name = page?.name || 'Faction';
     const html = Utils.extractPageHtml(page);
@@ -1166,17 +1191,21 @@ function installRealtimeSyncListeners() {
   });
 
   // Follow every Actor change, even while the API key is unavailable.
-  globalThis.Hooks.on('updateActor', async (doc, changes, options) => {
+  globalThis.Hooks.on('updateActor', (doc, changes, options) => {
     try {
-      await actorDescriptionPusher.handleUpdate(doc, changes, options);
+      actorBackstoryPusher.handleUpdate(doc, changes, options);
+      emptyDescriptionFiller.handleUpdate(doc, changes);
     } catch (e) {
       console.warn('[RTS] updateActor failed', e);
     }
   });
-  const trackActor = (actor) =>
-    actorDescriptionPusher
-      .track(actor)
-      .catch((e) => console.warn('[RTS] track failed', e));
+  const trackActor = (actor) => {
+    try {
+      actorBackstoryPusher.track(actor);
+    } catch (e) {
+      console.warn('[RTS] track failed', e);
+    }
+  };
   globalThis.Hooks.on('createActor', trackActor);
   for (const actor of game.actors ?? []) trackActor(actor);
   Hooks.on('updateItem', async (doc, changes) => {
@@ -1203,7 +1232,7 @@ function installRealtimeSyncListeners() {
       console.warn('[RTS] updateItem failed', e);
     }
   });
-  Hooks.on('updateJournalEntryPage', async (page, changes) => {
+  Hooks.on('updateJournalEntryPage', async (page, changes, options) => {
     try {
       // Always-on realtime rules; respect suppression during bulk ops
       if (
@@ -1277,22 +1306,25 @@ function installRealtimeSyncListeners() {
         return;
       }
 
+      if (isCharacterSheet(sheetType) && (!changes?.text || !isActiveGM()))
+        return;
+
       const html = Utils.extractPageHtml(page);
       // Already Markdown: the API layer sends it without parsing it again.
       const payload = Utils.markMarkdownPayload({
         description: Utils.toMarkdownForPage(page, html),
       });
 
-      if (
-        sheetType === 'pc' ||
-        sheetType === 'npc' ||
-        sheetType === 'creature' ||
-        sheetType === 'character'
-      ) {
-        res = await archivistApi.updateCharacter(
-          apiKey,
+      if (isCharacterSheet(sheetType)) {
+        res = await saveCharacterDescription(
+          { archivistApi, apiKey },
           flags.archivistId,
-          payload
+          {
+            before: options?.[CONFIG.MODULE_ID]?.textBefore ?? '',
+            after: payload.description,
+            name: parent.name,
+            page,
+          }
         );
       } else if (sheetType === 'item') {
         res = await archivistApi.updateItem(apiKey, flags.archivistId, payload);
@@ -1539,6 +1571,24 @@ function installRealtimeSyncListeners() {
     }
   });
 }
+
+// The client that edits a character sheet tells the others what it replaced.
+Hooks.on('preUpdateJournalEntryPage', (page, changes, options) => {
+  const flags = page?.parent?.getFlag?.(CONFIG.MODULE_ID, 'archivist');
+  if (!changes?.text || !isCharacterSheet(flags?.sheetType)) return;
+  options[CONFIG.MODULE_ID] = {
+    ...options[CONFIG.MODULE_ID],
+    textBefore: Utils.toMarkdownForPage(page),
+  };
+});
+
+// Noted even while nothing may be sent, because a later edit will be.
+Hooks.on('updateJournalEntryPage', (page, changes, options) => {
+  const { textBefore } = options?.[CONFIG.MODULE_ID] ?? {};
+  if (textBefore === undefined) return;
+  const { archivistId } = page.parent.getFlag(CONFIG.MODULE_ID, 'archivist');
+  if (archivistId) noteTextBeforeEdit(page, archivistId, textBefore);
+});
 
 // Header controls (v13): add quick-create buttons to Journal Directory
 Hooks.on('getJournalDirectoryHeaderButtons', (app, buttons) => {

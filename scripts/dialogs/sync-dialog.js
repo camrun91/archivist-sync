@@ -2,6 +2,7 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { CONFIG } from '../modules/config.js';
 import { Utils } from '../modules/utils.js';
+import { sheetTextFlags } from '../modules/character-description.js';
 import {
   journalHtmlForSync,
   journalPageHtml,
@@ -983,6 +984,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
           id,
           name: row.character_name || row.name || row.title || 'Untitled',
           description: Utils.archivistBodyText(type, row),
+          ...(row.backstory ? { backstory: row.backstory } : {}),
           image: row.image || '',
           selected: false,
           createCore: false,
@@ -1049,7 +1051,11 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
         const page = (j.pages?.contents || []).find((p) => p.type === 'text');
         htmlContent = restoreJournalLinks(page, htmlContent);
       }
-      await Utils.ensureJournalTextPage(j, htmlContent);
+      await Utils.ensureJournalTextPage(
+        j,
+        htmlContent,
+        sheetTextFlags(f.sheetType, f.archivistId, markdownContent)
+      );
     }
     if (changes.image) {
       const imageUrl = String(changes.image.to || '');
@@ -1251,6 +1257,7 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
       worldId: campaignId,
       folderId,
       sort,
+      pageFlags: sheetTextFlags(sheetType, row.id, markdownContent),
     });
     if (!journal) return;
     // For journals, set GM-only default permissions
@@ -1508,11 +1515,12 @@ export class SyncDialog extends foundry.applications.api.HandlebarsApplicationMi
               else if (itemId) targetDoc = game.items?.get?.(itemId) || null;
               else if (sceneId) targetDoc = game.scenes?.get?.(sceneId) || null;
 
-              const md = Utils.archivistBodyText(row.type, row);
-              const html = Utils.markdownToStoredHtml(md);
-
-              if (targetDoc) {
-                await SlotResolver.projectDescription(targetDoc, html, md);
+              if (targetDoc?.documentName === 'Actor') {
+                await SlotResolver.projectCharacter(targetDoc, row);
+              } else if (targetDoc) {
+                const md = Utils.archivistBodyText(row.type, row);
+                const html = Utils.markdownToStoredHtml(md);
+                await SlotResolver.projectDescription(targetDoc, html);
               }
             }
           } catch (_) {}

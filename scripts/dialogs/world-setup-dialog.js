@@ -3,6 +3,12 @@ import { settingsManager } from '../modules/settings-manager.js';
 import { archivistApi } from '../services/archivist-api.js';
 import { Utils } from '../modules/utils.js';
 import { AdapterRegistry } from '../modules/projection/adapter-registry.js';
+import { recordKnownText } from '../modules/archivist-text.js';
+import {
+  fillEmptyDescription,
+  sheetTextFlags,
+} from '../modules/character-description.js';
+import { createCharacterWithOptionalBackstory } from '../modules/create-character.js';
 
 /**
  * World Setup Dialog - Step-by-step initialization process for new Foundry worlds
@@ -1325,12 +1331,14 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           const description =
             Utils.readActorDescription(doc) ||
             (Utils.isPf2eFamily() ? '' : gatherDescription());
+          const backstory = Utils.readActorBackstory(doc);
           const playerName =
             kind === 'PC' ? Utils.resolveActorPlayerName(doc) : '';
           // Already Markdown: the API layer must not parse it as HTML again.
           return Utils.markMarkdownPayload({
             character_name: String(doc?.name || ''),
             ...(description ? { description } : {}),
+            ...(backstory ? { backstory } : {}),
             ...(image ? { image } : {}),
             ...(playerName ? { player_name: playerName } : {}),
           });
@@ -1482,6 +1490,24 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         }
         if (job.archivistId) {
           await setArchivistFlag(job.kind, doc, job.archivistId);
+          let filled = null;
+          if (doc.documentName === 'Actor') {
+            filled = await fillEmptyDescription(
+              { archivistApi, apiKey },
+              job.archivistId,
+              doc
+            );
+            if (filled?.success) {
+              this.syncStatus.logs.push(
+                `Sent the description of '${doc.name}' to Archivist, which had none`
+              );
+            } else if (filled?.isDescriptionTooLong) {
+              this.syncStatus.descriptionTooLongErrors.push({
+                name: doc.name,
+                type: job.kind,
+              });
+            }
+          }
           // Special case: linking an Archivist Location to a Foundry Scene
           if (job.kind === 'Location') {
             try {
@@ -1553,6 +1579,10 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                   archivistId: job.archivistId,
                   worldId: campaignId,
                   folderId: targetFolderId || null,
+                  // Without a fill, Archivist has text that this sheet lacks.
+                  pageFlags: filled?.success
+                    ? sheetTextFlags(sheetType, job.archivistId, html)
+                    : undefined,
                 });
                 if (journal && doc?.id) {
                   const flags =
@@ -1598,7 +1628,16 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             name: payload.character_name,
             campaignId,
           });
-          res = await archivistApi.createCharacter(apiKey, payload);
+          res = await createCharacterWithOptionalBackstory(
+            archivistApi,
+            apiKey,
+            payload
+          );
+          if (res.success && res.sent !== payload) {
+            const message = `The backstory of '${doc.name}' was left out, because it is too long (max 20,000 characters). The rest was sent to Archivist. Shorten the Backstory to sync it.`;
+            ui.notifications?.warn?.(message, { permanent: true });
+            this.syncStatus.logs.push(`⚠️ ${message}`);
+          }
         } else if (job.kind === 'Item') {
           const payload = {
             ...getMappedFields('Item', doc),
@@ -1647,6 +1686,8 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
         const newId = res?.data?.id;
         if (res.success && newId) {
           await setArchivistFlag(job.kind, doc, newId);
+          if (res.sent?.backstory)
+            await recordKnownText(doc, newId, res.sent.backstory);
           this.syncStatus.logs.push(
             `Created ${job.kind} '${doc.name}' in Archivist → ${newId}`
           );
@@ -1681,6 +1722,11 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 archivistId: newId,
                 worldId: campaignId,
                 folderId: targetFolderId || null,
+                pageFlags: sheetTextFlags(
+                  sheetType,
+                  newId,
+                  res.sent.description
+                ),
               });
 
               if (journal && doc?.id) {
@@ -1987,16 +2033,7 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
                 (x) => String(x.id) === String(archId)
               );
               if (!actor || !c) continue;
-              if (c.description) {
-                const html = Utils.markdownToStoredHtml(
-                  String(c.description || '')
-                );
-                await SlotResolver.projectDescription(
-                  actor,
-                  html,
-                  String(c.description)
-                );
-              }
+              await SlotResolver.projectCharacter(actor, c);
               // Do NOT overwrite img for existing actors - users may already have artwork
               // const imageUrl = typeof c.image === 'string' && c.image.trim().length ? c.image.trim() : '';
               // if (imageUrl) {
@@ -2095,19 +2132,10 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             // If projection is enabled, apply Archivist description to the existing Actor
             if (projectionEnabled) {
               try {
-                if (c.description) {
-                  const { SlotResolver } = await import(
-                    '../modules/projection/slot-resolver.js'
-                  );
-                  const html = Utils.markdownToStoredHtml(
-                    String(c.description || '')
-                  );
-                  await SlotResolver.projectDescription(
-                    actor,
-                    html,
-                    String(c.description)
-                  );
-                }
+                const { SlotResolver } = await import(
+                  '../modules/projection/slot-resolver.js'
+                );
+                await SlotResolver.projectCharacter(actor, c);
               } catch (_) {}
               // Do NOT overwrite img for existing actors - users may already have artwork
               // try {
@@ -2191,14 +2219,16 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
             descriptionPreview: html.substring(0, 100),
           });
 
+          const sheetType = archivistType === 'CREATURE' ? 'creature' : archivistType === 'NPC' ? 'npc' : 'pc';
           const journal = await Utils.createCustomJournalForImport({
             name,
             html,
             imageUrl,
-            sheetType: archivistType === 'CREATURE' ? 'creature' : archivistType === 'NPC' ? 'npc' : 'pc',
+            sheetType,
             archivistId: c.id,
             worldId: campaignId,
             folderId: targetFolderId || null,
+            pageFlags: sheetTextFlags(sheetType, c.id, c.description),
           });
           if (journal) {
             const flags = journal.getFlag(CONFIG.MODULE_ID, 'archivist') || {};
@@ -2215,21 +2245,14 @@ export class WorldSetupDialog extends foundry.applications.api.HandlebarsApplica
           console.warn('Failed to create Character journal entry', e);
         }
 
-        // Project description into Actor if enabled
+        // Project description and backstory into Actor if enabled
         try {
           const enabled = !!settingsManager.getProjectDescriptionsEnabled?.();
-          if (enabled && actor && c.description) {
+          if (enabled && actor) {
             const { SlotResolver } = await import(
               '../modules/projection/slot-resolver.js'
             );
-            const html = Utils.markdownToStoredHtml(
-              String(c.description || '')
-            );
-            await SlotResolver.projectDescription(
-              actor,
-              html,
-              String(c.description)
-            );
+            await SlotResolver.projectCharacter(actor, c);
           }
         } catch (_) {}
       };

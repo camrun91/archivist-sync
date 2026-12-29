@@ -10,35 +10,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.3.0-beta] - 2026-12-22
 
 ### Added
-- Edits to a linked Foundry Actor’s description sync back to its Archivist
-  character after a one-second pause. Descriptions projected from Archivist
-  do not trigger a write back, and neither do edits to the notes around an
-  Archivist block. When several GMs are connected, only the active GM's client
-  sends the edit.
+- Pathfinder 2e and Starfinder 2e PCs now sync their Backstory with the separate
+  Backstory field in Archivist, in World Setup, in imports, and in live edits.
+  Live edits sync after a one-second pause, and only while the player's Backstory
+  is visible. When several GMs are connected, only the active GM's client sends
+  the edit. Earlier betas sent the Backstory as part of the description.
+- A Backstory edit never replaces a backstory in Archivist that Foundry has not
+  seen. Before each send, the module checks Archivist. If the backstory there is
+  different from the one that Foundry last knew of, the edit stays in Foundry and
+  a warning tells you how to continue. An image, a link, or a secret that was
+  added in Archivist also counts as a difference.
 
 ### Changed
-- Pathfinder 2e and Starfinder 2e PC exports combine visible biography fields into
-  one description. NPC exports include both the blurb and public notes.
+- Edits to a Foundry Actor no longer change an existing description in Archivist,
+  in any system. Earlier 2.3.0 betas sent them, which could replace text that
+  Archivist's AI wrote. If the Archivist description is empty, an edit to the
+  Actor's description fills it in, and so does linking the Actor in World Setup.
+- Saving an Archivist character sheet sends the description only if you changed it
+  and Archivist still has the text that Foundry last knew of, or has none.
+  Otherwise the edit stays in Foundry and a warning tells you. Clearing the sheet
+  no longer clears the description in Archivist.
+- Archivist descriptions are no longer written to Pathfinder 2e and Starfinder 2e
+  PCs. The full description stays on the Archivist sheet, and the PC's Appearance
+  is never changed. A description that an earlier version put in a PC's Backstory
+  stays there until a backstory from Archivist replaces it. It does not sync, and
+  you can delete it.
+- Pathfinder 2e and Starfinder 2e PCs that World Setup creates in Archivist start
+  with a description made from their visible biography fields other than the
+  Backstory. NPCs start with their blurb and public notes.
 - Hidden PC biography sections no longer export. These systems hide every section
-  except Appearance by default, so a PC's backstory exports only after you make it
+  except Appearance by default, so a PC's Backstory exports only after you make it
   visible on the character sheet.
 - Incoming Archivist descriptions go to Pathfinder 2e and Starfinder 2e NPC private
-  notes by default. The next projection removes the Archivist block that 2.2.1
-  left in an NPC's public notes and keeps the GM's own text around it. Until
-  then, exports leave that block out, and live edits to the NPC's public fields
-  send nothing, even if you delete the block yourself, so they cannot replace the
-  Archivist description.
+  notes. When a GM first loads a world after this update, descriptions that earlier
+  versions put in public notes move to private notes. Your own text around them
+  stays where it is, and nothing is sent to Archivist.
 - Secret blocks that are not revealed to players are left out when Actor, Item,
   and journal text is prepared for Archivist, including Markdown journal pages.
 
 ### Fixed
+- After a character sheet save fails, or when two saves overlap, the next save no
+  longer warns that the description changed in Archivist when it did not. This
+  also works after a reload, and when another GM's client takes over.
+- An edit on a character sheet that still waits to be sent no longer replaces a
+  newer description that you import in the meantime.
+- After you clear a sheet, older text that the page still held no longer comes
+  back or goes to Archivist.
+- Saving a Markdown character sheet without a change no longer counts as an edit.
+  If you add a secret that is not revealed in the sheet's editor, it stays a
+  secret.
+- Archivist's error for a description over 10,000 characters now always shows the
+  message about its length.
+- World Setup no longer skips a character whose Backstory is over 20,000
+  characters. It creates the character without the Backstory and warns you.
+- Importing a description that the Actor already has no longer shows it twice.
 - Starfinder 2e (`sf2e`) worlds now read and write Actor descriptions in the
   same fields as Pathfinder 2e.
-- In PF2e and SF2e, party, hazard, loot, and vehicle Actors now sync their
-  description to and from `system.details.description`. Actor reads no longer
+- In PF2e and SF2e, party, hazard, loot, and vehicle Actors now use
+  `system.details.description` for their description. Actor reads no longer
   check the nonexistent `system.details.notes.description` field.
-- Outbound sync, including live Actor edits, excludes GM descriptions, NPC private
-  notes, hidden PC biography fields, and unidentified Item descriptions
+- Outbound sync excludes GM descriptions, NPC private notes, hidden PC biography
+  fields, and unidentified Item descriptions
   (`description.gm`, `identification.unidentified`).
 - Markdown-to-HTML storage sanitization uses `foundry.utils.cleanHTML` (v14 API)
   instead of the removed `TextEditor.cleanHTML` helper.
